@@ -16,7 +16,9 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '25'
+          java-version: |
+            17
+            21
       - name: Install desktop build tools
         run: |
           chmod +x gradlew scripts/linux/*.sh
@@ -28,6 +30,8 @@ jobs:
           set -euo pipefail
           test -n "$BACKEND_KEY"
           printf 'NUVIO_SUPABASE_URL=https://roostertv-api.nolanslab.cc\nNUVIO_SUPABASE_ANON_KEY=%s\n' "$BACKEND_KEY" > local.properties
+          # Both required JDKs are installed above, so no resolver download is needed.
+          sed -i '/org.gradle.toolchains.foojay-resolver-convention/d' settings.gradle.kts
           ./gradlew :composeApp:packageReleaseDeb -Pcompose.desktop.packaging.checkJdkVendor=false --no-configuration-cache --no-daemon --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx7g -Dfile.encoding=UTF-8' -Pkotlin.compiler.execution.strategy=in-process
       - name: Verify and launch the packaged app under X11
         run: |
