@@ -14,6 +14,7 @@ import org.jetbrains.compose.resources.getString
 import java.io.File
 import java.io.FileOutputStream
 import java.net.URI
+import java.security.MessageDigest
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
@@ -142,12 +143,15 @@ actual object AppUpdaterPlatform {
 
     actual fun openInstallPermissionSettings() = Unit
 
-    actual fun installDownloadedUpdate(path: String): Result<Unit> = runCatching {
-        val updateFile = File(path)
-        check(updateFile.exists()) { runBlocking { getString(Res.string.updates_downloaded_file_missing) } }
-
-        launchInstaller(updateFile)
-        scheduleAppExit()
+    actual suspend fun installDownloadedUpdate(path: String, update: AppUpdate): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val updateFile = File(path)
+            if (!updateFile.isFile) error(getString(Res.string.updates_downloaded_file_missing))
+            check(VersionUtils.isRemoteNewer(update.tag, currentVersionName)) { "Update must be newer than this build." }
+            check(matchesInstallerDigest(updateFile, update.sha256)) { "Update checksum verification failed." }
+            launchInstaller(updateFile)
+            scheduleAppExit()
+        }
     }
 
     private fun updatesDir(): File =
@@ -195,16 +199,19 @@ private enum class DesktopUpdaterOs {
         return when (this) {
             WINDOWS -> AppUpdateAssetSelector(
                 fileExtensions = listOf(".msi", ".exe"),
+                architectureNames = archFragments,
                 preferredNameFragments = archFragments + listOf("windows", "win"),
                 fallbackNameFragments = listOf("universal", "all"),
             )
             MACOS -> AppUpdateAssetSelector(
                 fileExtensions = listOf(".dmg", ".pkg"),
+                architectureNames = archFragments,
                 preferredNameFragments = archFragments + listOf("macos", "mac", "darwin"),
                 fallbackNameFragments = listOf("universal", "all"),
             )
             LINUX -> AppUpdateAssetSelector(
                 fileExtensions = linuxUpdateFileExtensions(linuxInstallMethod),
+                architectureNames = archFragments,
                 preferredNameFragments = archFragments + listOf("linux"),
                 fallbackNameFragments = listOf("universal", "all"),
             )
@@ -233,6 +240,20 @@ private fun desktopArchitectureFragments(): List<String> {
         arch.contains("64") -> listOf("x64", "x86_64", "amd64")
         else -> emptyList()
     }
+}
+
+internal fun matchesInstallerDigest(file: File, expectedSha256: String?): Boolean {
+    if (expectedSha256 == null || expectedSha256.length != 64) return false
+    val digest = MessageDigest.getInstance("SHA-256")
+    file.inputStream().buffered().use { input ->
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            digest.update(buffer, 0, read)
+        }
+    }
+    return digest.digest().toHexString().equals(expectedSha256, ignoreCase = true)
 }
 
 internal fun windowsInstallerCommand(updateFile: File): List<String> {

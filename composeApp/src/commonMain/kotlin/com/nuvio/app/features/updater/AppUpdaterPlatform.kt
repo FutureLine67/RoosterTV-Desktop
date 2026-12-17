@@ -13,6 +13,7 @@ data class AppUpdateAssetSelector(
     val contentTypes: List<String> = emptyList(),
     val preferredNameFragments: List<String> = emptyList(),
     val fallbackNameFragments: List<String> = emptyList(),
+    val architectureNames: List<String> = emptyList(),
 )
 
 expect object AppUpdaterPlatform {
@@ -48,5 +49,5 @@ expect object AppUpdaterPlatform {
 
     fun openInstallPermissionSettings()
 
-    fun installDownloadedUpdate(path: String): Result<Unit>
+    suspend fun installDownloadedUpdate(path: String, update: AppUpdate): Result<Unit>
 }

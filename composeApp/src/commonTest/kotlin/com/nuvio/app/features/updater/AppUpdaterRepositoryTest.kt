@@ -9,7 +9,7 @@ class AppUpdaterRepositoryTest {
     fun channelsUseTheSameReleaseEndpointsAsTv() {
         assertEquals("releases/latest", AppUpdaterRepository.releasePath(UpdateChannel.STABLE))
         assertEquals("releases?per_page=100", AppUpdaterRepository.releasePath(UpdateChannel.BETA))
-        assertEquals("releases?per_page=20", AppUpdaterRepository.releasePath(UpdateChannel.ALL_RELEASES))
+        assertEquals("releases?per_page=100", AppUpdaterRepository.releasePath(UpdateChannel.ALL_RELEASES))
     }
 
     @Test
@@ -57,23 +57,30 @@ class AppUpdaterRepositoryTest {
     }
 
     @Test
-    fun desktopSelectsFirstPublishedReleaseInGithubOrderWithoutChannelOrSemverFiltering() {
-        val response = """[
-            {"tag_name": "desktop-preview", "name": "Desktop Preview", "prerelease": true, "assets": [
-                {"name": "Nuvio.dmg", "browser_download_url": "https://example.com/preview.dmg"}]},
-            {"tag_name": "2.0.0", "assets": [
-                {"name": "Nuvio.dmg", "browser_download_url": "https://example.com/stable.dmg"}]}
-        ]"""
-
-        val update = AppUpdaterRepository.selectUpdate(
-            responseBody = response,
-            channel = UpdateChannel.ALL_RELEASES,
-            supportedAbis = emptyList(),
-            selector = AppUpdateAssetSelector(fileExtensions = listOf(".dmg")),
+    fun desktopSelectsHighestCompatibleVersionAcrossSplitReleases() {
+        val digest = "a".repeat(64)
+        fun release(tag: String, name: String, hash: String = "sha256:$digest") = """
+            {"tag_name":"$tag","prerelease":true,"assets":[
+                {"name":"$name","browser_download_url":"https://example.com/$name","digest":"$hash"}]}
+        """
+        val response = listOf(
+            release("desktop-preview", "test.dmg"),
+            release("v0.1.95-alpha", "old.dmg"),
+            release("v0.1.99-alpha", "missing.dmg", ""),
+            release("v0.1.98-alpha", "bad.dmg", "sha256:abcd"),
+            release("v0.1.97-alpha", "RoosterTV-macOS-arm64-0.1.97-alpha.dmg"),
+            release("v0.1.96-alpha", "RoosterTV-macOS-x86_64-0.1.96-alpha.dmg"),
+            release("v0.1.95-alpha", "roostertv-windows-alpha.msi"),
+        ).joinToString(",", "[", "]")
+        fun selectDesktop(extension: String, arch: String) = AppUpdaterRepository.selectUpdate(
+            response, UpdateChannel.ALL_RELEASES, emptyList(),
+            AppUpdateAssetSelector(fileExtensions = listOf(extension), architectureNames = listOf(arch)),
         )
-
-        assertEquals("desktop-preview", update?.tag)
-        assertEquals("https://example.com/preview.dmg", update?.assetUrl)
+        assertEquals("v0.1.97-alpha", selectDesktop(".dmg", "arm64")?.tag)
+        assertEquals("v0.1.96-alpha", selectDesktop(".dmg", "x86_64")?.tag)
+        assertEquals("v0.1.95-alpha", selectDesktop(".msi", "x86_64")?.tag)
+        assertEquals(digest, selectDesktop(".msi", "x86_64")?.sha256)
+        assertNull(selectDesktop(".deb", "x86_64"))
     }
 
     @Test

@@ -36,10 +36,11 @@ class VersionUtilsTest {
     }
 
     @Test
-    fun `legacy comparison accepts changed release labels`() {
-        assertTrue(VersionUtils.isRemoteNewerLegacy("desktop-preview", "desktop-alpha"))
-        assertFalse(VersionUtils.isRemoteNewerLegacy("desktop-preview", "desktop-preview"))
-        assertFalse(VersionUtils.isRemoteNewerLegacy("", "desktop-preview"))
+    fun `desktop releases never downgrade an existing build`() {
+        assertFalse(VersionUtils.isRemoteNewer("v0.1.96-alpha", "0.1.97-alpha"))
+        assertFalse(VersionUtils.isRemoteNewer("v0.1.97-alpha", "0.1.97"))
+        assertFalse(VersionUtils.isRemoteNewer("v0.1.97-alpha", "0.1.97-alpha"))
+        assertTrue(VersionUtils.isRemoteNewer("v0.1.97-alpha", "0.1.96-alpha"))
     }
 
     @Test

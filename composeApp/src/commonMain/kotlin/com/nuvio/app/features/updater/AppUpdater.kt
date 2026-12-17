@@ -28,6 +28,7 @@ data class AppUpdate(
     val assetName: String,
     val assetUrl: String,
     val assetSizeBytes: Long?,
+    val sha256: String? = null,
 )
 
 data class AppUpdaterUiState(
@@ -55,6 +56,7 @@ class AppUpdaterController internal constructor(
     private var autoCheckStarted = false
     private var updateCheckJob: Job? = null
     private var downloadJob: Job? = null
+    private var installJob: Job? = null
 
     init {
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -92,7 +94,7 @@ class AppUpdaterController internal constructor(
             return
         }
 
-        if (_uiState.value.isDownloading) return
+        if (_uiState.value.isDownloading || installJob?.isActive == true) return
         updateCheckJob?.cancel()
         val channel = preferences.channel.value
         updateCheckJob = scope.launch {
@@ -111,11 +113,7 @@ class AppUpdaterController internal constructor(
             if (channel != preferences.channel.value) return@launch
 
             result.onSuccess { update ->
-                val remoteNewer = if (channel == UpdateChannel.ALL_RELEASES) {
-                    VersionUtils.isRemoteNewerLegacy(update.tag, AppUpdaterPlatform.currentVersionName)
-                } else {
-                    VersionUtils.isRemoteNewer(update.tag, AppUpdaterPlatform.currentVersionName)
-                }
+                val remoteNewer = VersionUtils.isRemoteNewer(update.tag, AppUpdaterPlatform.currentVersionName)
                 val ignored = ignoredTag != null && ignoredTag == update.tag
                 val shouldShowDialog = remoteNewer && (force || !ignored)
 
@@ -127,7 +125,7 @@ class AppUpdaterController internal constructor(
                         isDownloading = false,
                         downloadProgress = null,
                         downloadedUpdatePath = state.downloadedUpdatePath.takeIf {
-                            remoteNewer && state.update?.tag == update.tag
+                            remoteNewer && state.update == update
                         },
                         showDialog = shouldShowDialog,
                         showInstallPermissionDialog = false,
@@ -192,7 +190,7 @@ class AppUpdaterController internal constructor(
     }
 
     fun downloadUpdate() {
-        if (_uiState.value.isDownloading) return
+        if (_uiState.value.isDownloading || installJob?.isActive == true) return
         val update = _uiState.value.update ?: return
         if (_uiState.value.isDebugTest) {
             runDebugDownloadTest()
@@ -254,20 +252,25 @@ class AppUpdaterController internal constructor(
     }
 
     fun installDownloadedUpdate() {
-        val updatePath = _uiState.value.downloadedUpdatePath ?: return
+        if (installJob?.isActive == true) return
+        val state = _uiState.value
+        val updatePath = state.downloadedUpdatePath ?: return
+        val update = state.update ?: return
         if (!AppUpdaterPlatform.canInstallDownloadedUpdate()) {
             _uiState.update { state -> state.copy(showInstallPermissionDialog = true, showDialog = true) }
             return
         }
 
-        AppUpdaterPlatform.installDownloadedUpdate(updatePath).onSuccess {
-            _uiState.update { state -> state.copy(showInstallPermissionDialog = false) }
-        }.onFailure { error ->
-            scope.launch {
+        installJob = scope.launch {
+            AppUpdaterPlatform.installDownloadedUpdate(updatePath, update).onSuccess {
+                _uiState.update { it.copy(showInstallPermissionDialog = false) }
+            }.onFailure { error ->
+                AppUpdaterPlatform.deleteDownloadedUpdate(updatePath)
                 val fallbackMessage = error.message ?: getString(Res.string.updates_install_failed)
                 _uiState.update { state ->
                     state.copy(
                         errorMessage = fallbackMessage,
+                        downloadedUpdatePath = null,
                         showDialog = true,
                     )
                 }

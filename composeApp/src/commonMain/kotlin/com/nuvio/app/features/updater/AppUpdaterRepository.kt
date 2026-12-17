@@ -27,6 +27,7 @@ internal data class GitHubAssetDto(
     @SerialName("browser_download_url") val browserDownloadUrl: String,
     val size: Long? = null,
     @SerialName("content_type") val contentType: String? = null,
+    val digest: String? = null,
 )
 
 internal class NoChannelReleaseException : IllegalStateException()
@@ -36,6 +37,13 @@ internal data class AppUpdateAssetCandidate(
     val downloadUrl: String,
     val size: Long? = null,
     val contentType: String? = null,
+    val sha256: String? = null,
+)
+
+private val githubSha256 = Regex("sha256:([0-9a-fA-F]{64})")
+private val installerArchitecture = Regex(
+    "(?:^|[^a-z0-9])(arm64|aarch64|armv7|x86_64|amd64|x64|x86|i386|i686)(?:[^a-z0-9]|$)",
+    RegexOption.IGNORE_CASE,
 )
 
 internal fun selectBestUpdateAsset(
@@ -43,6 +51,10 @@ internal fun selectBestUpdateAsset(
     selector: AppUpdateAssetSelector,
 ): AppUpdateAssetCandidate? {
     val updateAssets = assets.filter { asset ->
+        if (selector.architectureNames.isNotEmpty()) {
+            val arch = installerArchitecture.find(asset.name)?.groupValues?.get(1)?.lowercase()
+            if (arch != null && arch !in selector.architectureNames) return@filter false
+        }
         selector.fileExtensions.any { extension -> asset.name.endsWith(extension, ignoreCase = true) } ||
             selector.contentTypes.any { it.equals(asset.contentType, ignoreCase = true) }
     }
@@ -91,7 +103,7 @@ internal object AppUpdaterRepository {
     internal fun releasePath(channel: UpdateChannel): String = when (channel) {
         UpdateChannel.STABLE -> "releases/latest"
         UpdateChannel.BETA -> "releases?per_page=100"
-        UpdateChannel.ALL_RELEASES -> "releases?per_page=20"
+        UpdateChannel.ALL_RELEASES -> "releases?per_page=100"
     }
 
     internal fun selectUpdate(
@@ -111,31 +123,24 @@ internal object AppUpdaterRepository {
                 json.decodeFromString<List<GitHubReleaseDto>>(responseBody)
         }
         val eligibleReleases = ReleaseSelector.eligibleReleases(releases, channel)
-        val releasesToCheck = if (channel == UpdateChannel.ALL_RELEASES) {
-            eligibleReleases.take(1)
-        } else {
-            eligibleReleases
-        }
-        return releasesToCheck.firstNotNullOfOrNull { release ->
+        // A release can ship a subset of platforms or architectures.
+        return eligibleReleases.firstNotNullOfOrNull { release ->
             val asset = selectBestUpdateAsset(
-                assets = release.assets.map { candidate ->
+                assets = release.assets.mapNotNull { candidate ->
+                    val sha256 = candidate.digest?.let { githubSha256.matchEntire(it)?.groupValues?.get(1) }
+                    if (channel == UpdateChannel.ALL_RELEASES && sha256 == null) return@mapNotNull null
                     AppUpdateAssetCandidate(
                         name = candidate.name,
                         downloadUrl = candidate.browserDownloadUrl,
                         size = candidate.size,
                         contentType = candidate.contentType,
+                        sha256 = sha256,
                     )
                 },
                 selector = selector,
             ) ?: return@firstNotNullOfOrNull null
-            val tag = if (channel == UpdateChannel.ALL_RELEASES) {
-                release.tagName?.takeIf(String::isNotBlank)
-                    ?: release.name?.takeIf(String::isNotBlank)
-                    ?: return@firstNotNullOfOrNull null
-            } else {
-                release.tagName?.takeIf { VersionUtils.parse(it) != null }
-                    ?: release.name.orEmpty()
-            }
+            val tag = release.tagName?.takeIf { VersionUtils.parse(it) != null }
+                ?: release.name.orEmpty()
             AppUpdate(
                 tag = tag,
                 title = release.name?.takeIf { it.isNotBlank() } ?: tag,
@@ -144,6 +149,7 @@ internal object AppUpdaterRepository {
                 assetName = asset.name,
                 assetUrl = asset.downloadUrl,
                 assetSizeBytes = asset.size,
+                sha256 = asset.sha256,
             )
         }
     }

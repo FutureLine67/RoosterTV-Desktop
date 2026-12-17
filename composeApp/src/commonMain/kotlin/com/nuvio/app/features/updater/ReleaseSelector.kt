@@ -10,10 +10,6 @@ internal object ReleaseSelector {
         releases: List<GitHubReleaseDto>,
         channel: UpdateChannel
     ): List<GitHubReleaseDto> {
-        if (channel == UpdateChannel.ALL_RELEASES) {
-            return releases.filterNot(GitHubReleaseDto::draft)
-        }
-
         return releases
             .asSequence()
             .filterNot(GitHubReleaseDto::draft)
@@ -25,7 +21,7 @@ internal object ReleaseSelector {
                     prerelease = isPrerelease(release, version)
                 )
             }
-            .filter { candidate -> channel == UpdateChannel.BETA || !candidate.prerelease }
+            .filter { candidate -> channel != UpdateChannel.STABLE || !candidate.prerelease }
             .sortedByDescending(ReleaseCandidate::version)
             .map(ReleaseCandidate::release)
             .toList()
