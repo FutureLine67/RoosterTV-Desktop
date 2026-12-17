@@ -72,21 +72,22 @@ class ProfileCreationTest {
     }
 
     @Test
-    fun creationReportsTheLimitWhenAnotherDeviceFillsTheLastSlot() {
-        val profiles = (1..MAX_PROFILES).map { index ->
+    fun creationPreservesTheSixthProfileAddedByAnotherDevice() {
+        val profiles = (1..6).map { index ->
             PrimaryProfile.copy(profileIndex = index, name = "Viewer $index")
         }
         withTestAccount(profiles.dropLast(1)) { account ->
             account.rejectProfileReads = false
             ProfileRepository.pullProfiles()
-            assertEquals(MAX_PROFILES - 1, ProfileRepository.state.value.profiles.size)
+            assertEquals(5, ProfileRepository.state.value.profiles.size)
             account.addProfile(profiles.last())
 
             val created = ProfileRepository.createProfile(name = "New viewer", avatarColorHex = "#43A047")
 
-            assertEquals(ProfileCreationResult.LimitReached, created)
-            assertEquals(profiles, account.profiles)
-            assertEquals(0, account.pushCount)
+            assertEquals(ProfileCreationResult.Created, created)
+            assertEquals(profiles, account.profiles.take(6))
+            assertEquals(7, account.profiles.last().profileIndex)
+            assertEquals(1, account.pushCount)
         }
     }
 

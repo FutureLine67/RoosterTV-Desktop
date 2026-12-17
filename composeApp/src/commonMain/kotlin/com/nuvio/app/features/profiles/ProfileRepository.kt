@@ -565,9 +565,16 @@ object ProfileRepository {
         }
     }
 
+    // Include legacy slots even on first launch after upgrading a signed-out device.
+    internal fun knownProfileIds(): Set<Int> = buildSet {
+        addAll(1..6)
+        _state.value.profiles.mapTo(this) { it.profileIndex }
+        decodeStoredPayload()?.profiles?.mapTo(this) { it.profileIndex }
+    }
+
     private fun syncPinCache(profiles: List<NuvioProfile>) {
         val profilesByIndex = profiles.associateBy { it.profileIndex }
-        for (profileIndex in 1..MAX_PROFILES) {
+        for (profileIndex in knownProfileIds() + profilesByIndex.keys) {
             val profile = profilesByIndex[profileIndex]
             if (profile == null || !profile.pinEnabled) {
                 ProfilePinCacheStorage.removePayload(profileIndex)

@@ -2,7 +2,7 @@ package com.nuvio.app.features.mdblist
 
 import com.nuvio.app.core.storage.DesktopStorage
 import com.nuvio.app.core.storage.ProfileScopedKey
-import com.nuvio.app.features.profiles.MAX_PROFILES
+import com.nuvio.app.features.profiles.ProfileRepository
 
 internal actual object PlatformMdbListSyncStorage : MdbListSyncStorage {
     private const val payloadKey = "mdblist_sync_snapshot"
@@ -22,6 +22,6 @@ internal actual object PlatformMdbListSyncStorage : MdbListSyncStorage {
     }
 
     actual fun clearAll() {
-        store.removeAll((1..MAX_PROFILES).map { ProfileScopedKey.of(payloadKey, it) })
+        store.removeAll(ProfileRepository.knownProfileIds().map { ProfileScopedKey.of(payloadKey, it) })
     }
 }
