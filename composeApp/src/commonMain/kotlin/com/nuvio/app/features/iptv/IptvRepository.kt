@@ -4,6 +4,10 @@ import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.sync.LiveTvCloudSetup
 import com.nuvio.app.core.sync.LiveTvCloudSetupClient
+import com.nuvio.app.core.sync.patchSource
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import com.nuvio.app.features.addons.AddonRepository
 import com.nuvio.app.features.addons.shouldPushAddonsToServer
 import com.nuvio.app.features.player.PlayerLaunch
@@ -22,6 +26,19 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+
+// Credentials and guide URLs belong in the encrypted account setup, never the
+// ordinary per-profile preferences blob.
+@kotlinx.serialization.Serializable
+internal data class IptvPreferences(
+    val favorites: Set<String> = emptySet(),
+    val hiddenGroups: Set<String> = emptySet(),
+    val hiddenChannels: Set<String> = emptySet(),
+    val streamFormat: IptvStreamFormat = IptvStreamFormat.AUTO,
+    val searchResultsView: String = "cards",
+    val searchPreview: Boolean = true,
+    val bufferSeconds: Int = 60,
+)
 
 internal data class IptvUiState(
     val loaded: Boolean = false,
@@ -549,6 +566,46 @@ internal object IptvRepository {
         )
     }
 
+    // Only explicit source edits leave the device. Never upload the entire local
+    // playlist cache on sign-in, since it may belong to a guest or another user.
+    private fun changeSource(collection: String, id: String, fields: JsonObject?, apply: () -> Unit) {
+        val owner = LiveTvCloudSetupClient.setupOwner() ?: return apply()
+        val profile = ProfileRepository.activeProfileId
+        scope.launch {
+            try {
+                LiveTvCloudSetupClient.saveProfileSettings(owner, profile) {
+                    patchSource(it, collection, id, fields)
+                }
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                if (owner == LiveTvCloudSetupClient.setupOwner() && profile == ProfileRepository.activeProfileId) {
+                    _state.update { it.copy(status = null, error = "Could not save the source to RoosterTV. Try again.") }
+                }
+                return@launch
+            }
+            if (owner == LiveTvCloudSetupClient.setupOwner() && profile == ProfileRepository.activeProfileId) apply()
+        }
+    }
+
+    private fun savePlaylist(playlist: IptvPlaylist, apply: () -> Unit) {
+        val fields = buildJsonObject {
+            put("id", playlist.id)
+            put("name", playlist.name)
+            put("enabled", playlist.enabled)
+            put("importLive", playlist.importLive)
+            put("importVod", playlist.importVod)
+            put("userAgent", playlist.userAgent)
+            put("url", playlist.m3uUrl)
+            if (playlist.isXtream) {
+                put("xtreamServer", playlist.server)
+                put("xtreamUsername", playlist.username)
+                put("xtreamPassword", playlist.password)
+            }
+        }
+        changeSource("playlists", playlist.id, fields, apply)
+    }
+
     private fun addXtreamPlaylist(
         server: String,
         username: String,
@@ -557,6 +614,8 @@ internal object IptvRepository {
         importLive: Boolean,
         importVod: Boolean,
     ) {
+        val user = AuthRepository.state.value
+        val profile = ProfileRepository.activeProfileId
         scope.launch {
             _state.update { it.copy(status = "Checking the provider…", error = null) }
             val playlist = IptvPlaylist(
@@ -585,17 +644,20 @@ internal object IptvRepository {
                     maxConnections = account?.maxConnections ?: 0,
                     activeConnections = account?.activeConnections ?: 0,
                 )
-                _state.update { state ->
-                    state.copy(
-                        status = null,
-                        error = null,
-                        playlists = state.playlists + saved,
-                        selectedPlaylistId = saved.id,
-                    )
+                if (user != AuthRepository.state.value || profile != ProfileRepository.activeProfileId) return@onSuccess
+                savePlaylist(saved) {
+                    _state.update { state ->
+                        state.copy(
+                            status = null,
+                            error = null,
+                            playlists = state.playlists.filterNot { it.id == saved.id } + saved,
+                            selectedPlaylistId = saved.id,
+                        )
+                    }
+                    guideUpdatedMs = guideUpdatedMs + (saved.id to 0L)
+                    persist()
+                    refreshAll()
                 }
-                guideUpdatedMs = guideUpdatedMs + (saved.id to 0L)
-                persist()
-                refreshAll()
             }
         }
     }
@@ -615,15 +677,17 @@ internal object IptvRepository {
             importLive = true,
             importVod = true,
         )
-        _state.update { state ->
-            state.copy(
-                playlists = state.playlists + playlist,
-                selectedPlaylistId = playlist.id,
-                error = null,
-            )
+        savePlaylist(playlist) {
+            _state.update { state ->
+                state.copy(
+                    playlists = state.playlists.filterNot { it.id == playlist.id } + playlist,
+                    selectedPlaylistId = playlist.id,
+                    error = null,
+                )
+            }
+            persist()
+            refreshAll()
         }
-        persist()
-        refreshAll()
     }
 
     fun addEpg(name: String, url: String) {
@@ -637,14 +701,26 @@ internal object IptvRepository {
             name = name.trim().ifBlank { "XMLTV guide" },
             url = link,
         )
-        _state.update { state ->
-            state.copy(epgSources = state.epgSources + source, error = null)
+        val fields = buildJsonObject {
+            put("id", source.id)
+            put("name", source.name)
+            put("url", source.url)
+            put("enabled", source.enabled)
         }
-        persist()
-        refreshGuides()
+        changeSource("epg_sources", source.id, fields) {
+            _state.update { state ->
+                state.copy(epgSources = state.epgSources.filterNot { it.id == source.id } + source, error = null)
+            }
+            persist()
+            refreshGuides()
+        }
     }
 
     fun removePlaylist(id: String) {
+        changeSource("playlists", id, null) { removePlaylistLocally(id) }
+    }
+
+    private fun removePlaylistLocally(id: String) {
         _state.update { state ->
             val channels = state.channels.filterNot { it.playlistId == id }
             val playlists = state.playlists.filterNot { it.id == id }
@@ -672,6 +748,10 @@ internal object IptvRepository {
     }
 
     fun removeEpg(id: String) {
+        changeSource("epg_sources", id, null) { removeEpgLocally(id) }
+    }
+
+    private fun removeEpgLocally(id: String) {
         _state.update { state ->
             // Programmes are keyed by guide channel, not by guide source; drop them and reload the
             // remaining guides so a removed source cannot leave stale rows on screen.
@@ -969,6 +1049,27 @@ internal object IptvRepository {
 
     fun unhideChannel(key: String) {
         _state.update { it.copy(hiddenChannels = it.hiddenChannels - key) }
+        persist()
+    }
+
+    fun profilePreferences(): IptvPreferences = with(_state.value) {
+        IptvPreferences(favorites, hiddenGroups, hiddenChannels, streamFormat, searchResultsView, searchPreview, bufferSeconds)
+    }
+
+    fun applyProfilePreferences(settings: IptvPreferences) {
+        if (settings == profilePreferences()) return
+        _state.update { state ->
+            state.copy(
+                favorites = settings.favorites,
+                hiddenGroups = settings.hiddenGroups,
+                hiddenChannels = settings.hiddenChannels,
+                groups = groupsOf(state.channels, settings.hiddenGroups, settings.hiddenChannels),
+                streamFormat = settings.streamFormat,
+                searchResultsView = settings.searchResultsView,
+                searchPreview = settings.searchPreview,
+                bufferSeconds = settings.bufferSeconds.takeIf { it in listOf(4, 30, 60, 90, 150) } ?: 60,
+            )
+        }
         persist()
     }
 

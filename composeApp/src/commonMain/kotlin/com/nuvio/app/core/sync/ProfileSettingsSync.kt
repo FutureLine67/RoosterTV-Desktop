@@ -2,6 +2,8 @@ package com.nuvio.app.core.sync
 
 import co.touchlab.kermit.Logger
 import com.nuvio.app.isDesktop
+import com.nuvio.app.features.iptv.IptvRepository
+import com.nuvio.app.features.iptv.IptvPreferences
 import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.network.SupabaseProvider
@@ -185,6 +187,7 @@ object ProfileSettingsSync {
     @OptIn(FlowPreview::class)
     private fun observeLocalChangesAndPush() {
         val signatureFlows = listOf(
+            IptvRepository.uiState.map { "iptv" },
             ThemeSettingsRepository.selectedThemePreference.map { "theme" },
             ThemeSettingsRepository.customThemePreference.map { "custom_theme_colors" },
             ThemeSettingsRepository.amoledEnabled.map { "amoled" },
@@ -245,6 +248,7 @@ object ProfileSettingsSync {
         ensureRepositoriesLoaded()
         return MobileProfileSettingsBlob(
             features = MobileProfileSettingsFeatures(
+                iptvPreferences = IptvRepository.profilePreferences(),
                 themeSettings = ThemeSettingsStorage.exportToSyncPayload(),
                 posterCardStyleSettingsPayload = PosterCardStyleStorage.loadPayload().orEmpty().trim(),
                 customPosterUrlPattern = CustomPosterUrlStorage.loadPattern().orEmpty().trim(),
@@ -357,10 +361,12 @@ object ProfileSettingsSync {
         TraktCommentsStorage.replaceFromSyncPayload(blob.features.traktCommentsSettings)
         TraktCommentsSettings.onProfileChanged()
 
+        blob.features.iptvPreferences?.let(IptvRepository::applyProfilePreferences)
         EpisodeReleaseNotificationsRepository.applyFromSyncEnabled(blob.features.notificationsSettings.episodeReleaseAlertsEnabled)
     }
 
     private fun ensureRepositoriesLoaded() {
+        IptvRepository.ensureLoaded()
         ThemeSettingsRepository.ensureLoaded()
         PosterCardStyleRepository.ensureLoaded()
         CustomPosterUrlRepository.ensureLoaded()
@@ -382,6 +388,7 @@ object ProfileSettingsSync {
         json.encodeToString(MobileProfileSettingsBlob.serializer(), blob)
 
     private fun currentObservedStateSignature(): String = listOf(
+        "iptv=${IptvRepository.profilePreferences()}",
         "theme=${ThemeSettingsRepository.selectedThemePreference.value?.name}",
         "custom_theme_colors=${ThemeSettingsRepository.customThemePreference.value}",
         "amoled=${ThemeSettingsRepository.amoledEnabled.value}",
@@ -415,6 +422,7 @@ private data class MobileProfileSettingsBlob(
 
 @Serializable
 private data class MobileProfileSettingsFeatures(
+    @SerialName("iptv_preferences") val iptvPreferences: IptvPreferences? = null,
     @SerialName("theme_settings") val themeSettings: JsonObject = JsonObject(emptyMap()),
     @SerialName("poster_card_style_settings_payload") val posterCardStyleSettingsPayload: String = "",
     @SerialName("custom_poster_url_pattern") val customPosterUrlPattern: String = "",

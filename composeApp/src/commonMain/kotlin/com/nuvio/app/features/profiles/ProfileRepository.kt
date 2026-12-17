@@ -132,6 +132,11 @@ object ProfileRepository {
     suspend fun pullProfiles(): List<NuvioProfile>? {
         val authState = AuthRepository.state.value
         if (authState.isAnonymous) {
+            if (_state.value.profiles.isEmpty()) {
+                applyPayloadsLocally(listOf(ProfilePushPayload(
+                    profileIndex = 1, name = "Guest", avatarColorHex = "#E24A39",
+                )))
+            }
             if (!_state.value.isLoaded) {
                 _state.value = _state.value.copy(isLoaded = true)
             }

@@ -87,7 +87,7 @@ internal fun IptvSettingsOverlay(state: IptvUiState, onClose: () -> Unit) {
                     }
                 }
                 Text(
-                    text = "Your sources are saved in your account and load on every signed-in device.",
+                    text = "Signed-in changes sync with RoosterTV. Guest sources stay on this device.",
                     modifier = Modifier.padding(horizontal = 22.dp, vertical = 2.dp),
                     style = MaterialTheme.typography.labelSmall,
                     color = tokens.colors.textMuted,
@@ -228,7 +228,7 @@ private fun SettingsSourcesSection(state: IptvUiState) {
     pendingRemoval?.let { target ->
         IptvConfirmRemoval(
             title = "Remove source?",
-            message = "This removes ${target.name} and its saved login from this PC.",
+            message = "This removes ${target.name} and its saved login from this PC and your signed-in RoosterTV account.",
             onConfirm = {
                 IptvRepository.removePlaylist(target.id)
                 pendingRemoval = null
@@ -548,7 +548,7 @@ private fun GuideSection(state: IptvUiState) {
     pendingRemoval?.let { target ->
         IptvConfirmRemoval(
             title = "Remove guide?",
-            message = "This removes ${target.name} and its programmes from this PC.",
+            message = "This removes ${target.name} and its programmes from this PC and your signed-in RoosterTV account.",
             onConfirm = {
                 IptvRepository.removeEpg(target.id)
                 pendingRemoval = null
