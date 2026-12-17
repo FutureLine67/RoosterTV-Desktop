@@ -53,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.font.FontWeight
@@ -134,22 +135,12 @@ fun SearchScreen(
         if (!screenActive) {
             recentOpen = false
             isSearchFocused = false
-            focusRequester.freeFocus()
+            if (!isDesktop) focusRequester.freeFocus()
             listState.stopScroll()
         }
     }
 
     var handledFocusRequests by rememberSaveable { mutableStateOf(0) }
-    ScreenActivityEffect(searchFocusRequestCount) { screenActive ->
-        if (screenActive && searchFocusRequestCount > 0) {
-            val fresh = searchFocusRequestCount > handledFocusRequests
-            handledFocusRequests = searchFocusRequestCount
-            if (fresh || !ControllerManager.isNavigationActive.value) {
-                focusRequester.requestFocus()
-            }
-        }
-    }
-
     LaunchedEffect(Unit) {
         AddonRepository.initialize()
         WatchedRepository.ensureLoaded()
@@ -369,6 +360,15 @@ fun SearchScreen(
                             },
                         ) {
                             Icon(Icons.Rounded.Mic, "Voice typing instructions", tint = Color.White, modifier = Modifier.size(30.dp))
+                    }
+                        ScreenActivityEffect(searchFocusRequestCount) { screenActive ->
+                            if (screenActive && (isDesktop || searchFocusRequestCount > 0)) {
+                                val fresh = searchFocusRequestCount > handledFocusRequests
+                                handledFocusRequests = searchFocusRequestCount
+                                if (fresh || !ControllerManager.isNavigationActive.value) {
+                                    focusRequester.requestFocus()
+                                }
+                            }
                         }
                         NuvioInputField(
                             value = query,
@@ -409,6 +409,10 @@ fun SearchScreen(
                                     hideFocusRing = isDesktop,
                                     onMoveDown = { isDesktop && focusFirstMatch() },
                                     onFocused = { if (isDesktop) focusRequester.requestFocus() },
+                                    secondaryActionLabel = stringResource(Res.string.compose_search_clear),
+                                    onSecondaryAction = if (isDesktop && query.isNotEmpty()) {
+                                        { query = "" }
+                                    } else null,
                                     onSelect = { focusRequester.requestFocus() },
                                 )
                                 .onFocusChanged {
@@ -700,6 +704,7 @@ internal fun SearchRecentRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .focusProperties { canFocus = !isDesktop }
             .clickable(onClick = onSearchPress)
             .padding(vertical = 2.dp)
             .background(
@@ -718,7 +723,10 @@ internal fun SearchRecentRow(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        IconButton(onClick = onRemovePress) {
+        IconButton(
+            onClick = onRemovePress,
+            modifier = Modifier.focusProperties { canFocus = !isDesktop },
+        ) {
             Icon(
                 imageVector = Icons.Rounded.Close,
                 contentDescription = stringResource(Res.string.compose_search_remove_recent_search),

@@ -1,7 +1,10 @@
 package com.nuvio.app.features.home
 
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.PaddingValues
+import com.nuvio.app.core.ui.verticalBarWidth
+import com.nuvio.app.features.home.components.HomeBackdrop
+import com.nuvio.app.features.home.components.rememberHomeBackdrop
+import com.nuvio.app.features.home.components.HomeHeroTransition
 import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -134,6 +137,9 @@ import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
 
 @Composable
+internal expect fun ProvideHomePrefetch(content: @Composable () -> Unit)
+
+@Composable
 fun HomeScreen(
     modifier: Modifier = Modifier,
     topChromePadding: Dp? = null,
@@ -146,7 +152,7 @@ fun HomeScreen(
     onContinueWatchingLongPress: ((ContinueWatchingItem) -> Unit)? = null,
     continueWatchingDisintegrationRequest: DisintegrationRequest<String>? = null,
     onFolderClick: ((collectionId: String, folderId: String) -> Unit)? = null,
-    onFirstCatalogRendered: (() -> Unit)? = null,
+    onInitialContentRendered: (() -> Unit)? = null,
     onHomeEpisodes: ((List<ContinueWatchingItem>) -> Unit)? = null,
 ) {
     LaunchedEffect(Unit) {
@@ -941,14 +947,6 @@ fun HomeScreen(
     val addonManifestsLoading = addonSignals.manifestsLoading
     val addonManifestErrorMessage = addonSignals.manifestErrorMessage
     val isResolvingHeroSources = addonManifestsLoading || homeUiState.isLoading
-    var firstCatalogReported by remember { mutableStateOf(false) }
-
-    LaunchedEffect(homeUiState.sections.firstOrNull()?.key, onFirstCatalogRendered) {
-        if (firstCatalogReported || homeUiState.sections.isEmpty()) return@LaunchedEffect
-        firstCatalogReported = true
-        onFirstCatalogRendered?.invoke()
-    }
-
     val visibleCollections = remember(collections) {
         collections.filter { it.folders.isNotEmpty() }
     }
@@ -1021,6 +1019,16 @@ fun HomeScreen(
         addonManifestsLoading = addonManifestsLoading,
         homeCatalogLoading = homeUiState.isLoading,
     )
+
+    val showNoSources = !hasActiveAddons && !hasServerLibraries && !hasRenderableCollectionRows
+    val initialContentReady = hasRenderableHomeRows || (showNoSources && !isInitialHomeContentLoading)
+    var initialContentReported by remember { mutableStateOf(false) }
+
+    LaunchedEffect(initialContentReady, onInitialContentRendered) {
+        if (initialContentReported || !initialContentReady) return@LaunchedEffect
+        initialContentReported = true
+        onInitialContentRendered?.invoke()
+    }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val homeSectionPadding = if (isDesktop) (maxWidth * 0.046f).coerceIn(26.dp, 80.dp) else homeSectionHorizontalPaddingForWidth(maxWidth.value)
@@ -1152,20 +1160,29 @@ fun HomeScreen(
         }
 
         CompositionLocalProvider(LocalHomePreview provides if (pinned) updateSelection else null) {
+            val sidebarWidth = if (isDesktop && !pinned && showHeroSlot) verticalBarWidth() else 0.dp
+            val backdrop = if (isDesktop && !pinned && showHeroSlot && homeUiState.heroItems.isNotEmpty()) {
+                rememberHomeBackdrop(homeUiState.heroItems, posterCardStyle.homeBackgroundMode)
+            } else {
+                null
+            }
             NuvioScreen(
-                modifier = Modifier.fillMaxSize().then(heroStretchModifier),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .nuvioHorizontalScrollBleed(PaddingValues(start = sidebarWidth))
+                    .then(heroStretchModifier),
                 horizontalPadding = 0.dp,
+                startPadding = sidebarWidth,
                 topPadding = effectiveTopPadding,
                 listState = homeListState,
+                backdrop = { if (backdrop != null) HomeBackdrop(backdrop, homeListState) },
             ) {
                 if (showHeroSlot && !pinned) {
                     item(key = "home_hero", contentType = "hero") {
                         val homeHeroState = rememberHomeHeroState(homeUiState.heroItems)
-                        Crossfade(
-                            targetState = showHeroSkeleton,
+                        HomeHeroTransition(
+                            loading = showHeroSkeleton,
                             modifier = Modifier.nuvioHorizontalScrollBleed(LocalVerticalBarPadding.current),
-                            animationSpec = tween(320),
-                            label = "HomeHeroLoading",
                         ) { isLoading ->
                             when {
                                 desktopResumeHero != null -> DesktopResumeHero(
@@ -1185,6 +1202,7 @@ fun HomeScreen(
 
                                 homeUiState.heroItems.isNotEmpty() -> HomeHeroSection(
                                     items = homeHeroState.items,
+                                    backdrop = backdrop,
                                     modifier = Modifier,
                                     viewportHeight = maxHeight,
                                     mobileBelowSectionHeightHint = mobileHeroBelowSectionHeightHint,
@@ -1232,7 +1250,7 @@ fun HomeScreen(
                         }
                     }
 
-                    !hasActiveAddons && !hasServerLibraries && !hasRenderableCollectionRows -> {
+                    showNoSources -> {
                         homeContinueWatchingSections(
                             preferences = continueWatchingPreferences,
                             continueWatchingItems = continueWatchingItems,
