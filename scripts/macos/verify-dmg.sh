@@ -17,6 +17,7 @@ test -n "$native"
 for library in "$native" "$(dirname "$native")"/{libmpv.2,libnuvio_engine}.dylib; do
   lipo "$library" -verify_arch "$arch"
 done
+python3 scripts/check-macos-libmpv.py "$(dirname "$native")"
 python3 - "$app" "$native" <<'PY'
 import ctypes, sys, zipfile
 from pathlib import Path

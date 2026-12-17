@@ -32,6 +32,7 @@ jobs:
           native="composeApp/src/desktopMain/native/macos/runtime/$MAC_ARCH"
           git lfs pull --include="$native/**" --exclude=""
           lipo "$native/libmpv.2.dylib" -verify_arch "$MAC_ARCH"
+          python3 scripts/check-macos-libmpv.py "$native"
           chmod +x gradlew
       - uses: actions/setup-java@v4
         with:
