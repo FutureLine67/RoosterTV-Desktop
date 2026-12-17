@@ -79,7 +79,7 @@ class PlayerExitOrderingTest {
         assertEquals(listOf("release-started", "navigate"), events)
     }
 
-    private fun testController(release: (() -> Unit) -> Unit) = object : PlayerEngineController {
+    internal fun testController(release: (() -> Unit) -> Unit): PlayerEngineController = object : PlayerEngineController {
         override fun play() = Unit
         override fun pause() = Unit
         override fun seekTo(positionMs: Long) = Unit

@@ -20,6 +20,31 @@ import kotlin.test.assertTrue
 
 class PlayerScreenRuntimeStateTest {
 
+    @Test
+    fun liveChannelSwitchWaitsForReleaseAndIgnoresDuplicateErrors() = runTest {
+        val events = mutableListOf<String>()
+        var finish: (() -> Unit)? = null
+        val args = testPlayerScreenArgs().copy(
+            parentMetaType = "channel", providerAddonId = "iptv",
+            onNextLiveChannel = { events += "next" },
+        )
+        val runtime = PlayerScreenRuntime(args).apply {
+            scope = backgroundScope
+            playerLifecycleController = PlayerExitOrderingTest().testController {
+                events += "release"
+                finish = it
+            }
+        }
+        assertTrue(runtime.tryNextLiveChannel())
+        assertTrue(runtime.tryNextLiveChannel())
+        assertEquals(listOf("release"), events)
+        finish!!()
+        finish!!()
+        assertTrue(runtime.tryNextLiveChannel())
+        assertEquals(listOf("release", "next"), events)
+        assertFalse(PlayerScreenRuntime(args.copy(onNextLiveChannel = null)).tryNextLiveChannel())
+    }
+
     @AfterTest
     fun tearDown() {
         WatchProgressRepository.clearLocalState()

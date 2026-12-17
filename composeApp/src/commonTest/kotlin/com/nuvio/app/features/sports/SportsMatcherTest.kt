@@ -2,6 +2,8 @@ package com.nuvio.app.features.sports
 
 import com.nuvio.app.features.iptv.IptvChannel
 import com.nuvio.app.features.iptv.IptvProgramme
+import com.nuvio.app.features.player.PlayerLaunch
+import com.nuvio.app.features.player.nextLiveChannel
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -14,6 +16,63 @@ class SportsMatcherTest {
     private val lakers = team("Los Angeles Lakers", "Lakers", "LAL", home = false)
     private val knicks = team("New York Knicks", "Knicks", "NYK", home = false)
     private val game = game(celtics, lakers)
+
+    @Test fun backupsAreDistinctStrongMatchesAndStopAfterTheLastFeed() {
+        fun launch(id: Long) = PlayerLaunch(
+            profileId = 1, title = "Feed $id", sourceUrl = "https://example.test/$id",
+            streamTitle = "Feed $id", providerName = "TV", providerAddonId = "iptv",
+            parentMetaId = "iptv:channel:$id", parentMetaType = "channel",
+        )
+        fun hit(id: Long, confidence: SportsMatchConfidence = SportsMatchConfidence.STRONG) =
+            SportsChannelHit(channel("Feed $id").copy(streamId = id), "Test", confidence)
+        val hits = listOf(hit(1), hit(2, SportsMatchConfidence.TENTATIVE), hit(3),
+            hit(4, SportsMatchConfidence.LIKELY), hit(5), hit(6), hit(7), hit(8))
+        val first = launch(1).withGameBackups(hits) {
+            when (it.streamId) {
+                5L -> launch(3) // Same URL under another channel number.
+                6L -> null
+                7L -> launch(7).copy(profileId = 2)
+                else -> launch(it.streamId)
+            }
+        }
+        val second = first.nextLiveChannel()!!
+        val third = second.nextLiveChannel()!!
+        assertEquals(listOf("Feed 1", "Feed 3", "Feed 8"), listOf(first.title, second.title, third.title))
+        assertNull(third.nextLiveChannel())
+        assertNull(launch(1).nextLiveChannel())
+    }
+
+    @Test fun liveEventFindsFullSchoolNameAndPrefersTheListedNetwork() {
+        val live = game(
+            team("IU Indy Jaguars", "IU Indy", "IUIN", true),
+            team("Judson Eagles", "Judson", "JUD", false),
+        ).copy(state = "in", broadcasts = "ESPN+")
+        val names = listOf(
+            "ESPN+ 100: NO EVENT", "ESPN+ 101: No Events Scheduled", "ESPN+ 102",
+            "ESPN+ 03: Volleyball Press Conference", "ESPN+ 04: Judson vs. Indiana",
+            "Disney+ Events 07: Judson vs. IU Indianapolis @ 17 Dec 02:00 PM ET",
+            "ESPN+ 16: Judson vs. IU Indianapolis @ Dec 17 2:00PM ET",
+        )
+        val channels = names.mapIndexed { i, name -> channel(name).copy(streamId = i.toLong()) }
+        val hits = SportsMatcher.rank(live, channels, { emptyList() }, now, emptySet(), emptySet())
+        assertEquals(listOf(names.last(), names[5]), hits.map { it.channel.name })
+        assertTrue(hits.all { it.strong })
+    }
+
+    @Test fun guideCanIdentifyAnOtherwiseUnnamedEventSlot() {
+        val slot = channel("ESPN+ 16")
+        val hits = SportsMatcher.rank(game.copy(state = "in", broadcasts = "ESPN+"),
+            listOf(slot), { listOf(programme("Lakers vs Celtics", now)) }, now, emptySet(), emptySet())
+        assertEquals(slot, hits.single().channel)
+        assertTrue(hits.single().strong)
+    }
+
+    @Test fun emptySlotsDoNotCountAsNetworkBackups() {
+        val channels = listOf("ESPN: No Event", "ESPN HD", "ESPN+ 100: NO EVENT", "ESPN+ 01")
+            .mapIndexed { i, name -> channel(name).copy(streamId = i.toLong()) }
+        val hits = SportsMatcher.rank(game.copy(state = "in"), channels, { emptyList() }, now, emptySet(), emptySet())
+        assertEquals(listOf("ESPN HD"), hits.map { it.channel.name })
+    }
 
     @Test
     fun bothTeamsInTitleIsStrong() {

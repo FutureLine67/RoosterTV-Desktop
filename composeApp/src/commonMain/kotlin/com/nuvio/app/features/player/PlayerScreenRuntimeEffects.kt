@@ -59,6 +59,16 @@ import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.getString
 
 private const val SKIP_INTERVAL_RESOLVE_TIMEOUT_MS = 4_000L
+internal const val LIVE_CHANNEL_STARTUP_SECONDS = 12
+
+internal fun liveChannelStartupPending(
+    parentMetaType: String,
+    provider: String?,
+    initialLoadCompleted: Boolean,
+    errorMessage: String?,
+    releasing: Boolean,
+): Boolean = parentMetaType == "channel" && provider == "iptv" &&
+    !initialLoadCompleted && errorMessage == null && !releasing
 
 /**
  * Coarse view of the playback snapshot. The engine publishes a snapshot every 250ms, while the
@@ -118,6 +128,22 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
         val bg = currentStreamBingeGroup
         if (bg != null && parentMetaId.isNotBlank()) {
             BingeGroupCacheRepository.save(parentMetaId, bg, currentStreamFilename, currentStreamInfoHash)
+        }
+    }
+
+    // Direct live channels have no auto-selected alternative. Use the normal back path
+    // to release the provider connection before the user chooses another channel.
+    if (isDesktop && parentMetaType == "channel") {
+        LaunchedEffect(activePlaybackKey, activeSourceUrl, activeSourceHeaders) {
+            delay(LIVE_CHANNEL_STARTUP_SECONDS * 1_000L)
+            val message = getString(Res.string.player_error_source_startup_timeout, LIVE_CHANNEL_STARTUP_SECONDS)
+            if (liveChannelStartupPending(parentMetaType, activeProviderAddonId, initialLoadCompleted,
+                    errorMessage, playerReleaseSurfaceRetention.inFlight)) {
+                if (!tryNextLiveChannel()) {
+                    NuvioToastController.show(message, 5_000L)
+                    requestBack()
+                }
+            }
         }
     }
 
@@ -487,7 +513,8 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
     DisposableEffect(Unit) {
         PlayerStreamsRepository.pauseSearchForPlayback()
         onDispose {
-            args.launchId?.let { launchId ->
+            // A replacement already owns this route's stored launch.
+            args.launchId?.takeUnless { replacedLiveChannel }?.let { launchId ->
                 PlayerLaunchStore.update(launchId) { currentLaunch(it) }
                 // The player is gone: release the launch payload once the restore window has
                 // passed (a configuration change recreates the composition and the player

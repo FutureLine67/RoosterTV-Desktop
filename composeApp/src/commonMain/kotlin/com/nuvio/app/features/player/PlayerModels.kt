@@ -58,7 +58,12 @@ data class PlayerLaunch(
     val sourceFromLinkCache: Boolean = false,
     /** The source was picked by auto source selection (or reused from the link cache). */
     val sourceAutoSelected: Boolean = false,
+    /** Ordered, distinct feeds for the same live game. Kept only for this player session. */
+    val liveChannelBackups: List<PlayerLaunch> = emptyList(),
 )
+
+internal fun PlayerLaunch.nextLiveChannel(): PlayerLaunch? =
+    liveChannelBackups.firstOrNull()?.copy(liveChannelBackups = liveChannelBackups.drop(1))
 
 object PlayerLaunchStore {
     /**

@@ -26,6 +26,8 @@ import com.nuvio.app.features.iptv.IptvChannel
 import com.nuvio.app.features.iptv.IptvRepository
 import com.nuvio.app.features.player.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 private fun clinchColor(mark: String) = if (mark == "e") Color(0xFFFF7676) else Color(0xFF62E6AD)
 
@@ -261,13 +263,16 @@ internal fun TablePreview(
     onOpenGame: (SportsGame) -> Unit,
     onPlay: (PlayerLaunch) -> Unit,
     initialChannel: IptvChannel? = null,
+    matches: List<SportsChannelHit> = emptyList(),
     onStop: () -> Unit = {},
 ) {
     var choosing by remember(game?.matchKey) { mutableStateOf(false) }
     var channel by remember(active, initialChannel) { mutableStateOf(initialChannel) }
     val iptv by IptvRepository.uiState.collectAsState()
     val current = channel?.takeIf { active && it.key !in iptv.hiddenChannels && it.groupId !in iptv.hiddenGroups }
-    val launch = remember(current, iptv.playlists) { current?.let { IptvRepository.channelLaunch(it) } }
+    val first = remember(current, iptv.playlists, iptv.streamFormat) { current?.let { IptvRepository.channelLaunch(it) } }
+    var replacement by remember(first, game?.matchKey) { mutableStateOf<PlayerLaunch?>(null) }
+    val launch = replacement ?: first
     var controller by remember(launch) { mutableStateOf<PlayerEngineController?>(null) }
     var error by remember(launch) { mutableStateOf(false) }
     var opening by remember(launch) { mutableStateOf(false) }
@@ -288,10 +293,33 @@ internal fun TablePreview(
                 }
             }
         } else key(launch.sourceUrl, launch.sourceHeaders) {
+            val scope = rememberCoroutineScope()
+            var started by remember { mutableStateOf(false) }
+            fun withBackups() = if (replacement != null) launch else launch.withGameBackups(matches)
+            fun failed() {
+                if (opening || error) return
+                val next = withBackups().nextLiveChannel()
+                val player = controller
+                if (next == null || player == null) {
+                    error = true
+                    return
+                }
+                opening = true
+                player.releaseBeforeNavigation({
+                    if (scope.isActive) replacement = next
+                }) { if (scope.isActive) error = true }
+            }
+            val latestFailure by rememberUpdatedState(::failed)
+            LaunchedEffect(Unit) {
+                delay(LIVE_CHANNEL_STARTUP_SECONDS * 1_000L)
+                if (!started) latestFailure()
+            }
             PlatformPlayerSurface(
                 sourceUrl = launch.sourceUrl, sourceHeaders = launch.sourceHeaders, modifier = Modifier.fillMaxSize(),
                 playerControlsState = PlayerControlsState(controlsVisible = false, inlinePreview = true),
-                onControllerReady = { controller = it }, onSnapshot = {}, onError = { if (it != null) error = true },
+                onControllerReady = { controller = it },
+                onSnapshot = { if (it.isEnded) latestFailure() else if (!it.isLoading) started = true },
+                onError = { if (it != null) latestFailure() },
             )
             Row(Modifier.align(Alignment.BottomCenter).background(Color.Black.copy(alpha = 0.72f))) {
                 TextButton(enabled = !opening && controller != null, onClick = {
@@ -299,7 +327,7 @@ internal fun TablePreview(
                     controller?.releaseBeforeNavigation({
                         channel = null
                         onStop()
-                        onPlay(launch)
+                        onPlay(withBackups())
                     }) { opening = false; error = true }
                 }) { Text("Watch", color = Color.White) }
                 TextButton(enabled = !opening, onClick = { channel = null; onStop() }) { Text("Stop preview", color = Color.White) }
@@ -308,6 +336,7 @@ internal fun TablePreview(
     }
     if (choosing && active) SportsChannelPicker(game, iptv, onDismiss = { choosing = false }, onPick = {
         error = false
+        replacement = null
         channel = it
         choosing = false
     })

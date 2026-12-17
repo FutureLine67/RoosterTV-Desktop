@@ -155,7 +155,7 @@ internal fun SportsMatchScreen(
                     }
                     else -> LazyColumn(Modifier.fillMaxSize()) {
                         items(if (alphabetical) matches.sortedBy { it.channel.name.lowercase() } else matches,
-                            key = { it.channel.key }) { hit -> SportsChannelRow(hit, onPlay) }
+                            key = { it.channel.key }) { hit -> SportsChannelRow(hit, matches, onPlay) }
                     }
                 }
             }

@@ -1,6 +1,7 @@
 package com.nuvio.app.features.player
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import com.nuvio.app.features.party.PartyMedia
 
@@ -50,7 +51,8 @@ internal fun PlayerScreen(
     stream: com.nuvio.app.features.streams.StreamItem? = null,
     sourceFromLinkCache: Boolean = false,
     sourceAutoSelected: Boolean = false,
-) {
+    onNextLiveChannel: (() -> Unit)? = null,
+) = key(parentMetaId) {
     PlayerScreenContent(
         PlayerScreenArgs(
             profileId = profileId,
@@ -97,6 +99,7 @@ internal fun PlayerScreen(
             stream = stream,
             sourceFromLinkCache = sourceFromLinkCache,
             sourceAutoSelected = sourceAutoSelected,
+            onNextLiveChannel = onNextLiveChannel,
         )
     )
 }

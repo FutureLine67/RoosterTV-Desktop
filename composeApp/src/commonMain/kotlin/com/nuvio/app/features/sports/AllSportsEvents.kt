@@ -215,7 +215,7 @@ internal fun AllSportsEvents(
                         watchRequest = null
                     }
                     if (preview != null) {
-                        TablePreview(active, current, onOpen, onPlay, preview) { preview = null }
+                        TablePreview(active, current, onOpen, onPlay, preview, hits.orEmpty()) { preview = null }
                     } else {
                         EventScore(current, hideScores, true, false, {}, { onOpen(current) })
                         val matches = hits
@@ -230,7 +230,7 @@ internal fun AllSportsEvents(
                         }
                     }
                     if (!hideScores && current.league.hasStandings()) SportsFeaturedStandings(current, Modifier.fillMaxWidth(), expanded = true)
-                    if (preview == null) hits.orEmpty().take(4).forEach { SportsChannelRow(it, onPlay) }
+                    if (preview == null) hits.orEmpty().take(4).forEach { SportsChannelRow(it, hits.orEmpty(), onPlay) }
                 }
             }
         }

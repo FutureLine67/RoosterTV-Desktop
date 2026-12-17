@@ -1207,7 +1207,7 @@ private fun SportsGamePanel(
                     onClick = {
                         if (launch != null) {
                             IptvRepository.markRecent(first.channel)
-                            onPlay(launch)
+                            onPlay(launch.withGameBackups(hits))
                         }
                     },
                     enabled = launch != null,
@@ -1219,7 +1219,7 @@ private fun SportsGamePanel(
                 Spacer(Modifier.height(6.dp))
                 LazyColumn(Modifier.fillMaxSize()) {
                     items(items = hits.drop(1), key = { it.channel.key }) { hit ->
-                        SportsChannelRow(hit = hit, onPlay = onPlay)
+                        SportsChannelRow(hit, hits, onPlay)
                     }
                 }
             }
@@ -1228,14 +1228,14 @@ private fun SportsGamePanel(
 }
 
 @Composable
-internal fun SportsChannelRow(hit: SportsChannelHit, onPlay: (PlayerLaunch) -> Unit) {
+internal fun SportsChannelRow(hit: SportsChannelHit, matches: List<SportsChannelHit>, onPlay: (PlayerLaunch) -> Unit) {
     val tokens = MaterialTheme.nuvio
     val launch = IptvRepository.channelLaunch(hit.channel)
     Surface(
         onClick = {
             if (launch != null) {
                 IptvRepository.markRecent(hit.channel)
-                onPlay(launch)
+                onPlay(launch.withGameBackups(matches))
             }
         },
         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),

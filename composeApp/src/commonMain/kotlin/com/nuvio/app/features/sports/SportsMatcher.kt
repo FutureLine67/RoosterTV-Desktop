@@ -59,6 +59,8 @@ internal object SportsMatcher {
         loopMarker.containsMatchIn(channel.name) || loopMarker.containsMatchIn(channel.groupName)
 
     private val matchup = Regex("""(?i)\s(?:vs\.?|v\.?|at|versus|@)\s""")
+    private val emptySlot = Regex("""(?i)\bno\s+events?\b|\boff[\s-]?air\b""")
+    private val numberedEventFeed = Regex("""(?i)\b(?:espn|disney|sec|acc)\s*(?:\+|plus)\s*(?:events?\s*)?#?\d+\b""")
     private val fillerPhrases = listOf(
         "sportscenter",
         "sports center",
@@ -152,6 +154,7 @@ internal object SportsMatcher {
             }
             .sortedWith(
                 compareByDescending<SportsChannelHit> { it.confidence.weight }
+                    .thenByDescending { hit -> hit.strong && broadcasts.any { containsWord(hit.channel.name, it) } }
                     .thenBy { it.channel.groupName.lowercase() }
                     .thenBy { it.channel.name.lowercase() },
             )
@@ -174,6 +177,7 @@ internal object SportsMatcher {
         broadcasts: List<String>,
         eventTokens: List<String>,
     ): SportsChannelHit? {
+        if (emptySlot.containsMatchIn(channel.name)) return null
         var best: Hit? = null
         listings.forEach { programme ->
             if (programme.stopMs < nowMs - WINDOW_BACK_MS) return@forEach
@@ -222,6 +226,8 @@ internal object SportsMatcher {
             containsWord(channel.name, token)
         }
         if (broadcaster != null) {
+            // Numbered feeds rotate between events. A network alone cannot identify the game.
+            if (numberedEventFeed.containsMatchIn(channel.name) || isFillerTitle(channel.name)) return null
             val network = broadcaster.lowercase().replace("+", " plus").trim()
             if (game.live) {
                 val airing = listings.firstOrNull { it.isLive(nowMs) }
@@ -304,11 +310,13 @@ internal object SportsMatcher {
             .filter { it.length >= 4 && it.lowercase() !in eventStopWords }
             .distinctBy { it.lowercase() }
 
-    private fun teamMatches(text: String, team: SportsTeam): Boolean =
-        listOf(team.name, team.short, team.abbr)
+    private fun teamMatches(text: String, team: SportsTeam): Boolean {
+        if (team.short.equals("IU Indy", ignoreCase = true) && containsWord(text, "IU Indianapolis")) return true
+        return listOf(team.name, team.short, team.abbr)
             .map { it.trim() }
             .filter { it.length >= 3 }
             .any { token -> containsWord(text, token) }
+    }
 
     private fun containsWord(text: String, token: String): Boolean {
         if (text.isBlank() || token.isBlank()) return false

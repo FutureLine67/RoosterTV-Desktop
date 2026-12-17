@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import com.nuvio.app.core.ui.NuvioToastController
@@ -13,6 +14,7 @@ import com.nuvio.app.features.player.ExternalPlayerPlatform
 import com.nuvio.app.features.player.PlayerLaunch
 import com.nuvio.app.features.player.PlayerLaunchStore
 import com.nuvio.app.features.player.PlayerScreen
+import com.nuvio.app.features.player.nextLiveChannel
 import com.nuvio.app.features.watchprogress.ResumePromptRepository
 import com.nuvio.app.navigation.NuvioNavigator
 import com.nuvio.app.navigation.PlayerRoute
@@ -35,7 +37,8 @@ internal fun PlayerDestination(
         route = route,
         beforePop = ResumePromptRepository::markPlayerExitedNormally,
     )
-    val launch = remember(route.launchId) { PlayerLaunchStore.get(route.launchId) }
+    val currentLaunch = remember(route.launchId) { mutableStateOf(PlayerLaunchStore.get(route.launchId)) }
+    val launch = currentLaunch.value
     if (launch == null) {
         LaunchedEffect(route.launchId) {
             popBack()
@@ -104,6 +107,16 @@ internal fun PlayerDestination(
             stream = launch.stream,
             sourceFromLinkCache = launch.sourceFromLinkCache,
             sourceAutoSelected = launch.sourceAutoSelected,
+            onNextLiveChannel = if (isDesktop && launch.liveChannelBackups.isNotEmpty()) {
+                {
+                    if (currentLaunch.value === launch) {
+                        val next = checkNotNull(launch.nextLiveChannel())
+                        PlayerLaunchStore.update(route.launchId) { next }
+                        currentLaunch.value = next
+                        NuvioToastController.show("Trying ${next.title}", 4_000L)
+                    }
+                }
+            } else null,
             onBack = onBack,
             onSystemBackHandlerChanged = registerSystemBack,
             onOpenInExternalPlayer = if (externalPlayerSupported) { { request ->

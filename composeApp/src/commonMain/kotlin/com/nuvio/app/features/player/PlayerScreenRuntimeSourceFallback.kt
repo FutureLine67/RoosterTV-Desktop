@@ -14,12 +14,34 @@ import com.nuvio.app.features.usenet.UsenetPlayback
 import com.nuvio.app.isIos
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 private const val SOURCE_FALLBACK_POLL_COUNT = 30
 private const val SOURCE_FALLBACK_POLL_INTERVAL_MS = 500L
 
 private val log = Logger.withTag("PlayerSourceFallback")
+
+/** A single-connection provider must see the failed stream close before the next one opens. */
+internal fun PlayerScreenRuntime.tryNextLiveChannel(): Boolean {
+    val replace = args.onNextLiveChannel ?: return false
+    if (parentMetaType != "channel" || activeProviderAddonId != "iptv" || activeSourceUrl != sourceUrl) return false
+    if (replacedLiveChannel || playerReleaseSurfaceRetention.inFlight) return true
+    val attempt = playerReleaseSurfaceRetention.begin()
+    releaseRetainedPlayerBeforeNavigation(
+        controller = playerLifecycleController,
+        navigateBack = {
+            if (playerReleaseSurfaceRetention.finish(attempt) && scope.isActive) {
+                replacedLiveChannel = true
+                replace()
+            }
+        },
+        onReleaseFailed = { message ->
+            if (playerReleaseSurfaceRetention.finish(attempt)) errorMessage = message
+        },
+    )
+    return true
+}
 
 /**
  * Plays [stream] at [url] in place of the current source. Before playback has started the
