@@ -179,14 +179,15 @@ class LinuxUpdateInstallTest {
             currentPid = 4242L,
         )
 
-        assertEquals(listOf("xdg-open", "/tmp/updates/Nuvio.rpm"), command)
+        assertEquals(listOf("xdg-open", File("/tmp/updates/Nuvio.rpm").absolutePath), command)
     }
 
     @Test
     fun `an app image replaces itself once this process is gone`() {
+        val download = File("/tmp/updates/Nuvio.AppImage")
         val command = linuxInstallerCommand(
             method = LinuxInstallMethod.APP_IMAGE,
-            updateFile = File("/tmp/updates/Nuvio.AppImage"),
+            updateFile = download,
             appImagePath = "/home/user/Apps/Nuvio.AppImage",
             currentPid = 4242L,
         )
@@ -195,9 +196,9 @@ class LinuxUpdateInstallTest {
         assertEquals("-c", command[1])
         val script = command[2]
         assertTrue(script.contains("kill -0 4242"))
-        assertTrue(script.contains("cp -f -- '/tmp/updates/Nuvio.AppImage' '/home/user/Apps/Nuvio.AppImage'"))
+        assertTrue(script.contains("cp -f -- '${download.absolutePath}' '/home/user/Apps/Nuvio.AppImage'"))
         assertTrue(script.contains("exec '/home/user/Apps/Nuvio.AppImage'"))
-        assertTrue(script.contains("else xdg-open '/tmp/updates/Nuvio.AppImage'"))
+        assertTrue(script.contains("else xdg-open '${download.absolutePath}'"))
     }
 
     @Test
@@ -209,7 +210,7 @@ class LinuxUpdateInstallTest {
             currentPid = 4242L,
         )
 
-        assertEquals(listOf("xdg-open", "/tmp/updates/Nuvio.AppImage"), command)
+        assertEquals(listOf("xdg-open", File("/tmp/updates/Nuvio.AppImage").absolutePath), command)
     }
 
     @Test
