@@ -10,21 +10,19 @@ import kotlin.test.assertTrue
 
 class WindowsAppIconTest {
     @Test
-    fun everyWindowsIconHasTransparentFramesForTaskbarAndExplorerSizes() {
+    fun everyWindowsIconUsesRoosterArtworkForTaskbarAndExplorerSizes() {
+        val packagedArtwork = javaClass.getResourceAsStream("/icons/rooster-app-icon-transparent.ico")!!.use { it.readBytes() }
         for (icon in AppIconOption.entries) {
+            val shortcutArtwork = javaClass.getResourceAsStream("/${icon.desktopIconPath}.ico")!!.use { it.readBytes() }
+            assertContentEquals(packagedArtwork, shortcutArtwork, icon.key)
             val frames = icon.windowIcons(DesktopHostOs.WINDOWS)
-            assertEquals(listOf(16, 20, 24, 28, 32, 40, 48, 64, 96, 128, 256), frames.map { it.width })
+            assertEquals(listOf(16, 24, 32, 48, 64, 128, 256), frames.map { it.width })
             for (frame in frames) {
                 val size = frame.width
                 val label = "${icon.key} ${size}px"
                 assertEquals(size, frame.height, label)
-                assertEquals(0, frame.getRGB(0, 0) ushr 24, label)
-                val center = (0 until size).map { frame.getRGB(it, size / 2) }
-                val play = center.subList(size * 2 / 5, size / 2)
-                assertTrue(play.any { it ushr 24 >= 200 && it and 255 >= 230 }, label)
-                val gap = center.subList(size * 3 / 10, size * 2 / 5)
-                assertTrue(gap.any { it ushr 24 in 30..220 }, label)
-                if (size >= 32) assertTrue(gap.any { it ushr 24 < 20 }, label)
+                assertEquals(255, frame.getRGB(0, 0) ushr 24, label)
+                assertTrue((0 until size).any { frame.getRGB(it, size / 2) ushr 24 >= 200 }, label)
             }
         }
     }
@@ -54,10 +52,17 @@ class WindowsAppIconTest {
 
     @Test
     fun otherDesktopsKeepTheirExistingPng() {
+        val artwork = javaClass.getResourceAsStream("/icons/rooster-app-icon-transparent.png")!!.use {
+            javax.imageio.ImageIO.read(it)
+        }
         for (os in listOf(DesktopHostOs.MACOS, DesktopHostOs.LINUX)) {
             val frame = AppIconOption.ORIGINAL.windowIcons(os).single()
-            assertEquals(256, frame.width)
-            assertEquals(0xff000000.toInt(), frame.getRGB(82, 128))
+            assertEquals(artwork.width, frame.width)
+            assertEquals(artwork.height, frame.height)
+            assertContentEquals(
+                artwork.getRGB(0, 0, artwork.width, artwork.height, null, 0, artwork.width),
+                frame.getRGB(0, 0, frame.width, frame.height, null, 0, frame.width),
+            )
         }
     }
 }
