@@ -22,7 +22,6 @@ internal data class DeviceClientMetadata(
     val clientName: String,
     val deviceName: String,
     val platform: String,
-    val deviceType: String = "mobile",
 )
 
 internal expect fun currentDeviceClientMetadata(): DeviceClientMetadata

@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.SportsSoccer
@@ -31,6 +30,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
@@ -58,11 +60,12 @@ import com.nuvio.app.features.settings.ThemeSettingsRepository
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import nuvio.composeapp.generated.resources.Res
-import nuvio.composeapp.generated.resources.compose_nav_calendar
 import nuvio.composeapp.generated.resources.compose_nav_home
 import nuvio.composeapp.generated.resources.compose_nav_library
 import nuvio.composeapp.generated.resources.compose_nav_live_tv
 import nuvio.composeapp.generated.resources.compose_nav_on_demand
+import nuvio.composeapp.generated.resources.compose_nav_calendar
+import androidx.compose.material.icons.filled.CalendarMonth
 import nuvio.composeapp.generated.resources.compose_nav_sports
 import nuvio.composeapp.generated.resources.compose_nav_profile
 import nuvio.composeapp.generated.resources.compose_nav_search
@@ -104,6 +107,11 @@ internal fun MainTabsDestination(
             isTabletLayout &&
             !useNativeBottomTabs &&
             desktopNavigationLayout == DesktopNavigationLayout.Sidebar
+        val selectedRailItem = remember { FocusRequester() }
+        var railFocused by remember { mutableStateOf(false) }
+        PlatformBackHandler(enabled = rootRouteActive && useDesktopSidebar && initialHomeReady && !railFocused) {
+            selectedRailItem.requestFocus()
+        }
         val useDesktopTopBar = isDesktop && !useNativeBottomTabs && !useDesktopSidebar
         val useFloatingTopBar = !isDesktop && isTabletLayout && !useNativeBottomTabs
         val topChromePadding = if (useFloatingTopBar || useDesktopTopBar) {
@@ -145,6 +153,24 @@ internal fun MainTabsDestination(
                     label = stringResource(Res.string.compose_nav_home),
                 ),
                 FloatingNavigationItem(
+                    selected = selectedTab == AppScreenTab.Search,
+                    onClick = { onTabSelected(AppScreenTab.Search) },
+                    drawable = Res.drawable.sidebar_search,
+                    label = stringResource(Res.string.compose_nav_search),
+                ),
+                FloatingNavigationItem(
+                    selected = selectedTab == AppScreenTab.Library,
+                    onClick = { onTabSelected(AppScreenTab.Library) },
+                    drawable = Res.drawable.sidebar_library,
+                    label = stringResource(Res.string.compose_nav_library),
+                ),
+                FloatingNavigationItem(
+                    selected = selectedTab == AppScreenTab.Calendar,
+                    onClick = { onTabSelected(AppScreenTab.Calendar) },
+                    icon = Icons.Filled.CalendarMonth,
+                    label = stringResource(Res.string.compose_nav_calendar),
+                ),
+                FloatingNavigationItem(
                     selected = selectedTab == AppScreenTab.LiveTv,
                     onClick = { onTabSelected(AppScreenTab.LiveTv) },
                     icon = Icons.Filled.LiveTv,
@@ -161,24 +187,6 @@ internal fun MainTabsDestination(
                     onClick = { onTabSelected(AppScreenTab.OnDemand) },
                     icon = Icons.Rounded.Movie,
                     label = stringResource(Res.string.compose_nav_on_demand),
-                ),
-                FloatingNavigationItem(
-                    selected = selectedTab == AppScreenTab.Calendar,
-                    onClick = { onTabSelected(AppScreenTab.Calendar) },
-                    icon = Icons.Filled.CalendarMonth,
-                    label = stringResource(Res.string.compose_nav_calendar),
-                ),
-                FloatingNavigationItem(
-                    selected = selectedTab == AppScreenTab.Search,
-                    onClick = { onTabSelected(AppScreenTab.Search) },
-                    drawable = Res.drawable.sidebar_search,
-                    label = stringResource(Res.string.compose_nav_search),
-                ),
-                FloatingNavigationItem(
-                    selected = selectedTab == AppScreenTab.Library,
-                    onClick = { onTabSelected(AppScreenTab.Library) },
-                    drawable = Res.drawable.sidebar_library,
-                    label = stringResource(Res.string.compose_nav_library),
                 ),
                 FloatingNavigationItem(
                     selected = selectedTab == AppScreenTab.Settings,
@@ -285,6 +293,8 @@ internal fun MainTabsDestination(
 
                 if (useDesktopSidebar) {
                     DesktopHoverSidebarHost(
+                        selectedRailItem = selectedRailItem,
+                        onFocusChange = { railFocused = it },
                         selectedTab = selectedTab,
                         navBarStyleSetting = navBarStyleSetting,
                         onTabSelected = onTabSelected,
@@ -363,6 +373,8 @@ internal fun MainTabsDestination(
 
 @Composable
 private fun DesktopHoverSidebarHost(
+    selectedRailItem: FocusRequester,
+    onFocusChange: (Boolean) -> Unit,
     selectedTab: AppScreenTab,
     navBarStyleSetting: NavBarStyle,
     onTabSelected: (AppScreenTab) -> Unit,
@@ -374,10 +386,13 @@ private fun DesktopHoverSidebarHost(
     val isSidebarHovered by sidebarHoverSource.collectIsHoveredAsState()
     var isProfileStackVisible by remember { mutableStateOf(false) }
 
+    var tabChosen by remember(isSidebarHovered) { mutableStateOf(false) }
+    var hasKeyboardFocus by remember { mutableStateOf(false) }
+    val controllerExpanded by com.nuvio.app.controller.ControllerFocusEngine.isNavigationZoneExpanded.collectAsStateWithLifecycle()
     val isSidebarExpanded = when (navBarStyleSetting) {
         NavBarStyle.EXPANDED -> true
         NavBarStyle.COMPACT -> isProfileStackVisible
-        else -> isSidebarHovered || isProfileStackVisible
+        else -> isProfileStackVisible || controllerExpanded || (!tabChosen && (isSidebarHovered || hasKeyboardFocus))
     }
 
     val animatedSidebarWidth by animateDpAsState(
@@ -387,8 +402,12 @@ private fun DesktopHoverSidebarHost(
     )
 
     DesktopHoverSidebar(
+        selectedRailItem = selectedRailItem,
         selectedTab = selectedTab,
-        onTabSelected = onTabSelected,
+        onTabSelected = {
+            tabChosen = isSidebarHovered
+            onTabSelected(it)
+        },
         onProfileSelected = onProfileSelected,
         onAddProfileRequested = onAddProfileRequested,
         sidebarExpanded = isSidebarExpanded,
@@ -396,6 +415,9 @@ private fun DesktopHoverSidebarHost(
         hoverSource = sidebarHoverSource,
         profileStackVisible = isProfileStackVisible,
         onProfileStackVisibleChange = { isProfileStackVisible = it },
-        modifier = modifier,
+        modifier = modifier.onFocusChanged {
+            hasKeyboardFocus = it.hasFocus
+            onFocusChange(it.hasFocus)
+        }.focusGroup(),
     )
 }

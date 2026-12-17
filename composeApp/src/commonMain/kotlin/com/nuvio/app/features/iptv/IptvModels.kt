@@ -74,7 +74,17 @@ internal data class IptvEpgSource(
 @Serializable
 internal enum class IptvStreamFormat { AUTO, TRANSPORT_STREAM, HLS }
 
+@Serializable
+internal data class IptvCatchup(
+    val type: String,
+    val source: String? = null,
+    val days: Int,
+    val correctionHours: Double = 0.0,
+    val serverTimezone: String? = null,
+)
+
 /** One live channel. */
+@Serializable
 internal data class IptvChannel(
     val playlistId: String,
     val playlistName: String,
@@ -88,6 +98,9 @@ internal data class IptvChannel(
     val epgChannelId: String?,
     /** M3U playlists: the exact link taken from the playlist, used as-is. */
     val directUrl: String? = null,
+    val catchup: IptvCatchup? = null,
+    /** Position in the provider's category list, independent of channel numbering. */
+    val providerGroupOrder: Int? = null,
 ) {
     val key: String get() = "$playlistId|$streamId"
 }
@@ -106,6 +119,7 @@ internal data class IptvGroup(
 }
 
 /** One show in the guide. */
+@Serializable
 internal data class IptvProgramme(
     val startMs: Long,
     val stopMs: Long,
@@ -126,6 +140,7 @@ internal enum class IptvVodKind { MOVIE, SERIES }
 internal enum class IptvVodSource { PROVIDER, VODSTACK }
 
 /** One movie or one series from an Xtream provider or from the account's VODStack add-on. */
+@Serializable
 internal data class IptvVodItem(
     val playlistId: String,
     val playlistName: String,
@@ -145,6 +160,10 @@ internal data class IptvVodItem(
     /** VODStack: the add-on id of the title (an IMDb id or vodstack:<n>). */
     val externalId: String = "",
     val description: String? = null,
+    val genres: String? = null,
+    val director: String? = null,
+    val backdrop: String? = null,
+    val added: Long = 0L,
 ) {
     val key: String
         get() = if (source == IptvVodSource.VODSTACK) {
@@ -154,6 +173,7 @@ internal data class IptvVodItem(
         }
 }
 
+@Serializable
 internal data class IptvVodCategory(
     val id: String,
     val name: String,
@@ -202,16 +222,28 @@ internal data class IptvPersistedState(
     val hiddenGroups: Set<String> = emptySet(),
     val hiddenChannels: Set<String> = emptySet(),
     val streamFormat: IptvStreamFormat = IptvStreamFormat.AUTO,
+    val searchResultsView: String = "cards",
+    val searchPreview: Boolean = true,
     val selectedPlaylistId: String? = null,
     val lastChannelKey: String? = null,
     val lastUpdatedMs: Long = 0L,
     val guideUpdatedMs: Map<String, Long> = emptyMap(),
 )
 
-/** Platform storage for the IPTV setup file. Installed by the desktop entry point. */
+@Serializable
+internal data class IptvLocalCatalog(
+    val channels: List<IptvChannel> = emptyList(),
+    val vodItems: List<IptvVodItem> = emptyList(),
+    val vodCategories: List<IptvVodCategory> = emptyList(),
+    val programmes: Map<String, List<IptvProgramme>> = emptyMap(),
+)
+
+/** Platform storage for IPTV setup and device-only catalog. */
 internal object IptvStorage {
     var loadState: () -> String? = { null }
     var saveState: (String) -> Unit = {}
+    var loadCatalog: (Int) -> IptvLocalCatalog? = { null }
+    var saveCatalog: (Int, IptvLocalCatalog) -> Unit = { _, _ -> }
 
     fun read(): String? = runCatching { loadState() }.getOrNull()
 

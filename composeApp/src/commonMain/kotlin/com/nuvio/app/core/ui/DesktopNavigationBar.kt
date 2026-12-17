@@ -109,7 +109,11 @@ internal fun DesktopNavigationBar(
                     0 -> "home"
                     1 -> "search"
                     2 -> "library"
-                    3 -> "settings"
+                    3 -> "calendar"
+                    4 -> "live_tv"
+                    5 -> "sports"
+                    6 -> "on_demand"
+                    7 -> "settings"
                     else -> "item_$index"
                 }
             },

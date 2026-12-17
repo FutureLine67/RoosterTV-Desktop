@@ -5,6 +5,12 @@ import com.nuvio.app.features.addons.ManagedAddon
 import com.nuvio.app.features.plugins.PluginRepositoryItem
 import com.nuvio.app.features.plugins.PluginRuntimeResult
 import com.nuvio.app.features.plugins.PluginScraper
+import com.nuvio.app.features.iptv.IptvRepository
+import com.nuvio.app.features.iptv.OnDemandStreams
+import com.nuvio.app.features.plugins.PluginsUiState
+import com.nuvio.app.features.profiles.ProfileRepository
+import com.nuvio.app.features.servers.ServerStreamSource
+import com.nuvio.app.features.servers.ServerStreams
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import nuvio.composeapp.generated.resources.Res
@@ -119,11 +125,12 @@ internal fun PluginRuntimeResult.toStreamItem(
         addonId = addonId,
         streamType = normalizeStreamType(type),
         behaviorHints = if (requestHeaders.isEmpty()) {
-            StreamBehaviorHints()
+            StreamBehaviorHints(clearKeys = clearKeys)
         } else {
             StreamBehaviorHints(
                 notWebReady = true,
                 proxyHeaders = StreamProxyHeaders(request = requestHeaders),
+                clearKeys = clearKeys,
             )
         },
         externalSubtitles = subtitles?.map {
@@ -155,4 +162,37 @@ private fun String.fallbackRepositoryLabel(): String {
             runBlocking { getString(Res.string.streams_plugin_repository_fallback) }
         }
     }
+}
+
+// All three entry points (details, switch source, next episode) must query the same set.
+internal fun catalogPlaybackSources(
+    type: String, videoId: String, parentMetaId: String?, season: Int?, episode: Int?,
+    forceRefresh: Boolean, embedded: List<StreamItem>,
+): List<ServerStreamSource> {
+    val servers = ServerStreams.sources(type, videoId, season, episode, forceRefresh)
+    if (ServerStreams.isNativeRequest(videoId)) return servers
+    val onDemand = OnDemandStreams.sources(type, videoId, parentMetaId, season, episode)
+    return mergeCatalogSources(embedded, servers, onDemand)
+}
+
+internal fun mergeCatalogSources(
+    embedded: List<StreamItem>, servers: List<ServerStreamSource>, onDemand: List<ServerStreamSource>,
+): List<ServerStreamSource> = buildList {
+    if (embedded.isNotEmpty()) {
+        add(ServerStreamSource("embedded", embedded.first().addonName, preferred = true) { embedded })
+    }
+    addAll(servers)
+    addAll(onDemand)
+}
+
+// Private addon IDs may contain a URL or a non-public token. Preserve their direct-play path.
+private val catalogId = Regex("""(?:(?:tmdb[:/])?(?:(?:movie|series|tv)[:/])?\d+|tt\d+)(?::\d+:\d+)?""")
+internal fun canCombineEmbeddedSources(videoId: String) = catalogId.matches(videoId.trim())
+
+internal fun sourceRevision(plugins: PluginsUiState, parentMetaId: String?): String {
+    val state = IptvRepository.uiState.value
+    val enabled = plugins.scrapers.filter { it.enabled }.map { it.id to it.version }
+    // Only a revision goes into the diagnostic key. Playlist and provider URLs stay private.
+    return listOf(ProfileRepository.activeProfileId, parentMetaId, plugins.pluginsEnabled, enabled,
+        state.playlists, state.vodstackSources, state.lastUpdatedMs, state.vodItems.size).hashCode().toString()
 }

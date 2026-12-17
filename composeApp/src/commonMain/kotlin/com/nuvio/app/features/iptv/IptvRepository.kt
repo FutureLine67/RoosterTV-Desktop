@@ -1,12 +1,17 @@
 package com.nuvio.app.features.iptv
 
 import com.nuvio.app.core.auth.AuthRepository
+import com.nuvio.app.core.auth.AuthState
+import com.nuvio.app.core.sync.LiveTvCloudSetup
+import com.nuvio.app.core.sync.LiveTvCloudSetupClient
 import com.nuvio.app.features.addons.AddonRepository
 import com.nuvio.app.features.addons.shouldPushAddonsToServer
 import com.nuvio.app.features.player.PlayerLaunch
 import com.nuvio.app.features.profiles.ProfileRepository
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
@@ -23,6 +28,7 @@ internal data class IptvUiState(
     val refreshing: Boolean = false,
     val status: String? = null,
     val error: String? = null,
+    val sourceErrors: Map<String, String> = emptyMap(),
     val playlists: List<IptvPlaylist> = emptyList(),
     val epgSources: List<IptvEpgSource> = emptyList(),
     val groups: List<IptvGroup> = emptyList(),
@@ -41,8 +47,12 @@ internal data class IptvUiState(
     val hiddenGroups: Set<String> = emptySet(),
     val hiddenChannels: Set<String> = emptySet(),
     val streamFormat: IptvStreamFormat = IptvStreamFormat.AUTO,
+    val searchResultsView: String = "cards",
+    val searchPreview: Boolean = true,
     val selectedPlaylistId: String? = null,
     val selectedGroupId: String = IptvGroup.ALL,
+    // Selection within an expanded provider section is independent of the global source filter.
+    val selectedGroupPlaylistId: String? = null,
     val selectedChannelKey: String? = null,
     val vodDetails: IptvVodDetails? = null,
     val loadingVodDetails: Boolean = false,
@@ -62,7 +72,10 @@ internal data class IptvUiState(
                 val order = recent.withIndex().associate { (index, key) -> key to index }
                 visible.filter { it.key in order }.sortedBy { order[it.key] }
             }
-            else -> visible.filter { it.groupId == groupId }
+            else -> visible.filter {
+                it.groupId == groupId && (groupId != selectedGroupId || selectedGroupPlaylistId == null ||
+                    it.playlistId == selectedGroupPlaylistId)
+            }
         }
     }
 
@@ -106,6 +119,7 @@ internal object IptvRepository {
     val uiState: StateFlow<IptvUiState> = _state.asStateFlow()
 
     private var initialized = false
+    private var loadedProfile: Int? = null
     private var refreshJob: Job? = null
     private var guideJob: Job? = null
     private var refreshQueued = false
@@ -119,16 +133,35 @@ internal object IptvRepository {
     private var vodstackSignature: String? = null
     private var vodstackGeneration = 0
 
+    /** Replaced in tests so the account read can be checked without a network call. */
+    internal var cloudSetupLoader: suspend (Int) -> LiveTvCloudSetup? = { LiveTvCloudSetupClient.load(it) }
+
     fun ensureLoaded() {
-        if (initialized) return
+        if (initialized) {
+            if (loadedProfile != ProfileRepository.activeProfileId) reloadForProfile()
+            return
+        }
+        loadedProfile = ProfileRepository.activeProfileId
         initialized = true
         watchVodStack()
         val persisted = readPersisted()
         if (persisted == null) {
             _state.update { it.copy(loaded = true) }
+            // A new install has no local file. The account setup is then the only place
+            // the sources can come from, so read it before showing the empty state.
+            if (AuthRepository.state.value is AuthState.Authenticated) {
+                scope.launch { pullCloudSetup() }
+            }
             return
         }
-        guideUpdatedMs = persisted.guideUpdatedMs
+        val catalog = runCatching {
+            IptvStorage.loadCatalog(ProfileRepository.activeProfileId)
+        }.getOrNull()
+        val enabledIds = persisted.playlists.filter { it.enabled }.map { it.id }.toSet()
+        val channels = catalog?.channels.orEmpty().filter { it.playlistId in enabledIds }
+        val guideIds = channels.mapNotNull { it.epgChannelId }.toSet()
+        val programmes = catalog?.programmes.orEmpty().filterKeys { it in guideIds }
+        guideUpdatedMs = if (programmes.isEmpty()) emptyMap() else persisted.guideUpdatedMs
         _state.update { state ->
             state.copy(
                 loaded = true,
@@ -139,15 +172,26 @@ internal object IptvRepository {
                 hiddenGroups = persisted.hiddenGroups,
                 hiddenChannels = persisted.hiddenChannels,
                 streamFormat = persisted.streamFormat,
+                searchResultsView = persisted.searchResultsView,
+                searchPreview = persisted.searchPreview,
                 selectedChannelKey = persisted.lastChannelKey,
                 selectedPlaylistId = persisted.selectedPlaylistId,
                 lastUpdatedMs = persisted.lastUpdatedMs,
+                channels = channels,
+                groups = groupsOf(channels, persisted.hiddenGroups, persisted.hiddenChannels),
+                vodItems = catalog?.vodItems.orEmpty().filter { it.playlistId in enabledIds },
+                vodCategories = catalog?.vodCategories.orEmpty().filter { it.playlistId in enabledIds },
+                programmes = programmes,
             )
         }
         if (refreshJob?.isActive != true && persisted.playlists.any { it.enabled }) {
-            // Channels and guide rows are rebuilt from the providers, so they are not stored;
-            // refresh whenever the tab loads instead of showing an empty list for six hours.
+            // Refresh in the background while the last successful local catalog is visible.
             refreshAll(silent = true)
+        }
+        // Sources added through the account portal or another Rooster TV app are kept in
+        // the backend. Read them here too, not only when the full profile sync runs.
+        if (AuthRepository.state.value is AuthState.Authenticated) {
+            scope.launch { pullCloudSetup() }
         }
     }
 
@@ -165,11 +209,85 @@ internal object IptvRepository {
         vodstackSearchJob = null
         vodstackGeneration += 1
         guideUpdatedMs = emptyMap()
-        val vodstackSources = _state.value.vodstackSources
+        vodstackWatcher?.cancel()
+        vodstackWatcher = null
+        vodstackSignature = null
         initialized = false
-        _state.value = IptvUiState(loaded = true, vodstackSources = vodstackSources)
+        _state.value = IptvUiState()
         ensureLoaded()
-        if (vodstackSources.isNotEmpty()) loadVodStack(vodstackSources)
+    }
+
+    /**
+     * Reads the account's saved Live TV setup from the backend. The other apps keep the
+     * same account copy, so a source or guide added there appears here too.
+     */
+    internal suspend fun pullCloudSetup(profileId: Int = ProfileRepository.activeProfileId) {
+        val showLoading = _state.value.playlists.isEmpty() && _state.value.epgSources.isEmpty()
+        if (showLoading) {
+            _state.update { it.copy(status = "Loading your IPTV setup from the server…") }
+        }
+        val setup = try {
+            cloudSetupLoader(profileId)
+        } catch (error: Throwable) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            if (showLoading) {
+                _state.update {
+                    it.copy(
+                        status = null,
+                        error = "Could not load your IPTV setup from the server. Check your connection.",
+                    )
+                }
+            }
+            return
+        }
+        if (setup == null || ProfileRepository.activeProfileId != profileId) {
+            if (showLoading) _state.update { it.copy(status = null) }
+            return
+        }
+        applyCloudSetup(setup.playlists, setup.guides)
+    }
+
+    /** Cloud sources win; a source this computer added and the account does not have is kept. */
+    private fun applyCloudSetup(cloudPlaylists: List<IptvPlaylist>, cloudGuides: List<IptvEpgSource>) {
+        val current = _state.value
+        if (cloudPlaylists.isEmpty() && cloudGuides.isEmpty()) {
+            if (current.playlists.isEmpty() && current.epgSources.isEmpty()) {
+                _state.update { it.copy(status = null) }
+            }
+            return
+        }
+        val localById = current.playlists.associateBy { it.id }
+        val mergedPlaylists = buildList {
+            addAll(
+                cloudPlaylists.map { cloud ->
+                    localById[cloud.id]?.let { local ->
+                        cloud.copy(
+                            expiryMs = local.expiryMs,
+                            maxConnections = local.maxConnections,
+                            activeConnections = local.activeConnections,
+                        )
+                    } ?: cloud
+                },
+            )
+            addAll(current.playlists.filterNot { local -> cloudPlaylists.any { it.id == local.id } })
+        }
+        val mergedGuides = cloudGuides + current.epgSources.filterNot { local ->
+            cloudGuides.any { it.id == local.id }
+        }
+        val changed = mergedPlaylists != current.playlists || mergedGuides != current.epgSources
+        _state.update { state ->
+            state.copy(
+                playlists = mergedPlaylists,
+                epgSources = mergedGuides,
+                selectedPlaylistId = state.selectedPlaylistId
+                    ?.takeIf { id -> mergedPlaylists.any { it.id == id } }
+                    ?: mergedPlaylists.firstOrNull()?.id,
+                status = null,
+            )
+        }
+        if (!changed) return
+        persist()
+        refreshAll(silent = true)
     }
 
     // ----- VODStack --------------------------------------------------------------------
@@ -258,9 +376,9 @@ internal object IptvRepository {
     }
 
     /** Search inside the VODStack library, so a title outside the loaded rows is still found. */
-    fun searchVodStack(kind: IptvVodKind, query: String) {
+    fun searchVodStack(kind: IptvVodKind, query: String, playlistId: String? = null) {
         val text = query.trim()
-        val source = _state.value.vodstackSources.firstOrNull()
+        val source = _state.value.vodstackSources.firstOrNull { playlistId == null || it.key == playlistId }
         if (source == null || text.length < 2) {
             vodstackSearchJob?.cancel()
             vodstackSearchJob = null
@@ -333,6 +451,17 @@ internal object IptvRepository {
             return
         }
         val vodstackSources = current.vodstackSources
+        val retainedIds = effectivePlaylists.filter { playlist ->
+            playlist.enabled && current.playlists.any { previous ->
+                previous.copy(
+                    expiryMs = playlist.expiryMs,
+                    maxConnections = playlist.maxConnections,
+                    activeConnections = playlist.activeConnections,
+                ) == playlist
+            }
+        }.map { it.id }.toSet()
+        val retainedChannels = current.channels.filter { it.playlistId in retainedIds }
+        val retainedGuideIds = retainedChannels.mapNotNull { it.epgChannelId }.toSet()
         refreshJob?.cancel()
         guideJob?.cancel()
         detailsJob?.cancel()
@@ -340,11 +469,9 @@ internal object IptvRepository {
         guideJob = null
         detailsJob = null
         initialized = true
-        guideUpdatedMs = when {
-            remoteHasGuides -> restored.guideUpdatedMs
-            remoteHasPlaylists -> guideUpdatedMs
-            else -> emptyMap()
-        }
+        val guidesUnchanged = current.epgSources == effectiveGuides
+        val retainedGuideSources = if (guidesUnchanged) effectiveGuides.map { it.id }.toSet() else emptySet()
+        guideUpdatedMs = guideUpdatedMs.filterKeys { it in retainedIds || it in retainedGuideSources }
         _state.value = IptvUiState(
             loaded = true,
             playlists = effectivePlaylists,
@@ -354,14 +481,22 @@ internal object IptvRepository {
             hiddenGroups = restored.hiddenGroups,
             hiddenChannels = restored.hiddenChannels,
             streamFormat = restored.streamFormat,
+            searchResultsView = current.searchResultsView,
+            searchPreview = current.searchPreview,
             selectedPlaylistId = restored.selectedPlaylistId
                 ?.takeIf { id -> effectivePlaylists.any { it.id == id } }
                 ?: effectivePlaylists.firstOrNull()?.id,
             selectedChannelKey = restored.lastChannelKey,
             lastUpdatedMs = restored.lastUpdatedMs,
             vodstackSources = vodstackSources,
+            channels = retainedChannels,
+            groups = groupsOf(retainedChannels, restored.hiddenGroups, restored.hiddenChannels),
+            vodItems = current.vodItems.filter { it.playlistId in retainedIds },
+            vodCategories = current.vodCategories.filter { it.playlistId in retainedIds },
+            programmes = if (guidesUnchanged) current.programmes.filterKeys { it in retainedGuideIds } else emptyMap(),
         )
         persist()
+        persistCatalog()
         if (effectivePlaylists.any { it.enabled }) refreshAll(silent = true)
         if (vodstackSources.isNotEmpty()) loadVodStack(vodstackSources)
     }
@@ -519,6 +654,7 @@ internal object IptvRepository {
                 vodItems = state.vodItems.filterNot { it.playlistId == id },
                 vodCategories = state.vodCategories.filterNot { it.playlistId == id },
                 selectedPlaylistId = state.selectedPlaylistId?.takeIf { it != id },
+                selectedGroupPlaylistId = state.selectedGroupPlaylistId?.takeUnless { it == id },
                 selectedGroupId = state.selectedGroupId.takeIf { group ->
                     group == IptvGroup.ALL || group == IptvGroup.FAVORITES || group == IptvGroup.RECENT ||
                         channels.any { it.groupId == group }
@@ -544,6 +680,41 @@ internal object IptvRepository {
         guideUpdatedMs = guideUpdatedMs - id
         persist()
         refreshGuides(force = true)
+    }
+
+    fun editPlaylist(playlist: IptvPlaylist) {
+        if (_state.value.refreshing) return
+        val profile = ProfileRepository.activeProfileId
+        scope.launch {
+            _state.update { it.copy(status = "Saving source…", error = null) }
+            try {
+                LiveTvCloudSetupClient.editSavedPlaylist(playlist)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (ProfileRepository.activeProfileId == profile) {
+                    _state.update { it.copy(status = null, error = friendly(error)) }
+                }
+                return@launch
+            }
+            if (ProfileRepository.activeProfileId != profile) return@launch
+            _state.update { state ->
+                val channels = state.channels.filterNot { it.playlistId == playlist.id }
+                state.copy(
+                    status = null,
+                    playlists = state.playlists.map { if (it.id == playlist.id) playlist else it },
+                    channels = channels,
+                    groups = groupsOf(channels, state.hiddenGroups, state.hiddenChannels),
+                    vodItems = state.vodItems.filterNot { it.playlistId == playlist.id },
+                    vodCategories = state.vodCategories.filterNot { it.playlistId == playlist.id },
+                    sourceErrors = state.sourceErrors - playlist.id,
+                )
+            }
+            guideUpdatedMs = guideUpdatedMs - playlist.id
+            persist()
+            persistCatalog()
+            refreshAll()
+        }
     }
 
     fun refreshAll(silent: Boolean = false) {
@@ -575,6 +746,7 @@ internal object IptvRepository {
             val updatedPlaylists = mutableListOf<IptvPlaylist>()
             val failures = mutableListOf<String>()
             val failedPlaylistIds = mutableSetOf<String>()
+            val sourceErrors = mutableMapOf<String, String>()
             val vodstackItems = _state.value.vodItems.filter { it.source == IptvVodSource.VODSTACK }
             val vodstackCategories = _state.value.vodCategories.filter { it.source == IptvVodSource.VODSTACK }
             for (playlist in playlists) {
@@ -593,7 +765,9 @@ internal object IptvRepository {
                     )
                 }
                 result.onFailure { error ->
+                    if (error is CancellationException) throw error
                     failures += "${playlist.name}: ${friendly(error)}"
+                    sourceErrors[playlist.id] = friendly(error)
                     failedPlaylistIds += playlist.id
                     updatedPlaylists += playlist
                 }
@@ -623,6 +797,7 @@ internal object IptvRepository {
                     refreshing = false,
                     status = null,
                     error = if (failures.isEmpty()) null else failures.joinToString("\n"),
+                    sourceErrors = sourceErrors,
                     playlists = mergedPlaylists,
                     channels = currentChannels,
                     groups = groups,
@@ -634,6 +809,7 @@ internal object IptvRepository {
                 )
             }
             persist()
+            persistCatalog()
             refreshGuides()
             refreshJob = null
             if (refreshQueued) {
@@ -675,6 +851,7 @@ internal object IptvRepository {
                     guideUpdatedMs = guideUpdatedMs + (playlist.id to now())
                 }
                 result.onFailure { error ->
+                    if (error is CancellationException) throw error
                     failures += "Guide (${playlist.name}): ${friendly(error)}"
                 }
             }
@@ -688,6 +865,7 @@ internal object IptvRepository {
                     guideUpdatedMs = guideUpdatedMs + (source.id to now())
                 }
                 result.onFailure { error ->
+                    if (error is CancellationException) throw error
                     failures += "${source.name}: ${friendly(error)}"
                 }
             }
@@ -701,6 +879,7 @@ internal object IptvRepository {
                 )
             }
                 persist()
+                if (merged.isNotEmpty()) persistCatalog()
             } finally {
                 guideJob = null
                 if (guideQueued) {
@@ -715,14 +894,14 @@ internal object IptvRepository {
 
     // ----- selection -------------------------------------------------------------------
 
-    fun selectGroup(groupId: String) {
-        _state.update { it.copy(selectedGroupId = groupId) }
+    fun selectGroup(groupId: String, providerId: String? = null) {
+        _state.update { it.copy(selectedGroupId = groupId, selectedGroupPlaylistId = providerId) }
     }
 
     fun selectPlaylistFilter(playlistId: String?) {
         // A group from another source may not exist in the newly picked one; the group list
         // only offers groups with channels, so restart from All channels.
-        _state.update { it.copy(selectedPlaylistId = playlistId, selectedGroupId = IptvGroup.ALL) }
+        _state.update { it.copy(selectedPlaylistId = playlistId, selectedGroupId = IptvGroup.ALL, selectedGroupPlaylistId = null) }
     }
 
     fun selectChannel(channel: IptvChannel) {
@@ -790,6 +969,16 @@ internal object IptvRepository {
         persist()
     }
 
+    fun setSearchResultsView(view: String) {
+        _state.update { it.copy(searchResultsView = view) }
+        persist()
+    }
+
+    fun setSearchPreview(enabled: Boolean) {
+        _state.update { it.copy(searchPreview = enabled) }
+        persist()
+    }
+
     fun setStreamFormat(format: IptvStreamFormat) {
         _state.update { it.copy(streamFormat = format) }
         persist()
@@ -812,6 +1001,8 @@ internal object IptvRepository {
                 hiddenGroups = restored.hiddenGroups,
                 hiddenChannels = restored.hiddenChannels,
                 streamFormat = restored.streamFormat,
+                searchResultsView = restored.searchResultsView,
+                searchPreview = restored.searchPreview,
                 selectedPlaylistId = restored.selectedPlaylistId,
                 selectedChannelKey = restored.lastChannelKey,
                 error = null,
@@ -844,6 +1035,7 @@ internal object IptvRepository {
                     return@launch
                 }
                 val vodstackResult = runCatching { vodStackDetails(source, item) }
+                ensureActive()
                 vodstackResult.onSuccess { details ->
                     _state.update {
                         it.copy(
@@ -882,6 +1074,7 @@ internal object IptvRepository {
                     IptvApi.movieInfo(playlist, item.id)
                 }
             }
+            ensureActive()
             result.onSuccess { info ->
                 _state.update {
                     it.copy(
@@ -944,6 +1137,22 @@ internal object IptvRepository {
         )
     }
 
+    fun archiveLaunch(channel: IptvChannel, programme: IptvProgramme, nowMs: Long): PlayerLaunch? {
+        val archive = channel.catchup ?: return null
+        val live = channelLaunch(channel) ?: return null
+        val replay = IptvArchive.address(live.sourceUrl, archive, programme, nowMs,
+            preferHls = _state.value.streamFormat == IptvStreamFormat.HLS) ?: return null
+        return live.copy(
+            title = programme.title,
+            sourceUrl = replay,
+            streamTitle = programme.title,
+            streamSubtitle = channel.name,
+            parentMetaId = "iptv:archive:${channel.key}:${programme.startMs}",
+            parentMetaType = "iptv",
+            contentType = "iptv",
+        )
+    }
+
     /**
      * Starts a movie or episode. VODStack titles ask the add-on for the stream first, so this
      * runs in the background and hands the launch to the player when the link is ready.
@@ -953,22 +1162,31 @@ internal object IptvRepository {
         episode: IptvEpisode? = null,
         onLaunch: (PlayerLaunch) -> Unit,
     ) {
-        if (item.source == IptvVodSource.PROVIDER) {
-            val launch = vodLaunch(item, episode)
-            if (launch == null) showError("This title has no playable link.") else onLaunch(launch)
-            return
-        }
+        val profile = ProfileRepository.activeProfileId
         scope.launch {
-            val launch = runCatching { vodStackLaunch(item, episode) }.getOrNull()
+            val launch = try {
+                if (item.source == IptvVodSource.PROVIDER) vodLaunch(item, episode) else vodStackLaunch(item, episode)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                null
+            }
+            if (ProfileRepository.activeProfileId != profile) return@launch
             if (launch == null) {
-                _state.update { it.copy(error = "VODStack did not return a stream for this title.") }
+                val message = if (item.source == IptvVodSource.VODSTACK) {
+                    "VODStack did not return a stream for this title."
+                } else {
+                    "This provider could not open the title. Check that the playlist is enabled and saved to your account."
+                }
+                showError(message)
+                com.nuvio.app.core.ui.NuvioToastController.show(message)
             } else {
                 onLaunch(launch)
             }
         }
     }
 
-    private suspend fun vodStackLaunch(item: IptvVodItem, episode: IptvEpisode?): PlayerLaunch? {
+    internal suspend fun vodStackLaunch(item: IptvVodItem, episode: IptvEpisode?): PlayerLaunch? {
         val source = _state.value.vodstackSources.firstOrNull { it.key == item.playlistId } ?: return null
         val playingId = episode?.externalId?.takeIf { it.isNotBlank() } ?: item.externalId
         val url = vodStackStream(source, item.kind, playingId) ?: return null
@@ -987,22 +1205,20 @@ internal object IptvRepository {
         )
     }
 
-    fun vodLaunch(item: IptvVodItem, episode: IptvEpisode? = null): PlayerLaunch? {
-        val playlist = _state.value.playlists.firstOrNull { it.id == item.playlistId } ?: return null
-        val url = (
-            item.directUrl
-                ?: if (episode != null) {
-                    if (playlist.isXtream) {
-                        playlist.seriesStreamUrl(episode.id, episode.containerExtension)
-                    } else {
-                        null
-                    }
-                } else if (playlist.isXtream) {
-                    playlist.movieStreamUrl(item.id, item.containerExtension)
-                } else {
-                    null
+    suspend fun vodLaunch(item: IptvVodItem, episode: IptvEpisode? = null): PlayerLaunch? {
+        val profile = ProfileRepository.activeProfileId
+        val playlist = _state.value.playlists.firstOrNull { it.id == item.playlistId && it.enabled && it.importVod }
+            ?: return null
+        val url = if (playlist.isXtream) {
+            when (item.kind) {
+                IptvVodKind.MOVIE -> LiveTvCloudSetupClient.vodPlaybackUrl(playlist.id, "movie", item.id, item.containerExtension)
+                IptvVodKind.SERIES -> episode?.let {
+                    LiveTvCloudSetupClient.vodPlaybackUrl(playlist.id, "series", it.id, it.containerExtension)
                 }
-            ) ?: return null
+            }
+        } else item.directUrl
+        if (url == null || ProfileRepository.activeProfileId != profile ||
+            _state.value.playlists.none { it == playlist }) return null
         val title = episode?.let { "${item.name} • S${it.season} E${it.episode}" } ?: item.name
         return playerLaunch(
             title = title,
@@ -1014,7 +1230,7 @@ internal object IptvRepository {
             parentType = if (item.kind == IptvVodKind.MOVIE) "movie" else "series",
             videoId = "iptv:${item.key}${episode?.let { ":${it.season}:${it.episode}" } ?: ""}",
             contentType = "iptv",
-            headers = headersFor(playlist),
+            headers = if (playlist.isXtream) emptyMap() else headersFor(playlist),
         )
     }
 
@@ -1079,6 +1295,24 @@ internal object IptvRepository {
         IptvStorage.write(encoded)
     }
 
+    private fun persistCatalog() {
+        val profile = loadedProfile ?: return
+        if (profile != ProfileRepository.activeProfileId) return
+        val state = _state.value
+        val catalog = IptvLocalCatalog(
+            channels = state.channels,
+            vodItems = state.vodItems.filter { it.source != IptvVodSource.VODSTACK },
+            vodCategories = state.vodCategories.filter { it.source != IptvVodSource.VODSTACK },
+            programmes = state.programmes,
+        )
+        if (profile != loadedProfile || profile != ProfileRepository.activeProfileId) return
+        try {
+            IptvStorage.saveCatalog(profile, catalog)
+        } catch (_: Exception) {
+            if (profile == loadedProfile) showError("Could not save the TV guide and On Demand catalog on this device.")
+        }
+    }
+
     private fun persistedSnapshot(state: IptvUiState): IptvPersistedState = IptvPersistedState(
         playlists = state.playlists,
         epgSources = state.epgSources,
@@ -1087,6 +1321,8 @@ internal object IptvRepository {
         hiddenGroups = state.hiddenGroups,
         hiddenChannels = state.hiddenChannels,
         streamFormat = state.streamFormat,
+        searchResultsView = state.searchResultsView,
+        searchPreview = state.searchPreview,
         selectedPlaylistId = state.selectedPlaylistId,
         lastChannelKey = state.selectedChannelKey,
         lastUpdatedMs = state.lastUpdatedMs,
@@ -1105,7 +1341,6 @@ internal object IptvRepository {
             .groupBy { it.groupId }
             .filterKeys { it !in hiddenGroups }
             .map { (id, list) -> IptvGroup(id = id, name = list.first().groupName, channelCount = list.size) }
-            .sortedBy { it.name.lowercase() }
 
     private fun groupKey(name: String): String = "g:" + name.trim().lowercase()
 

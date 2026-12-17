@@ -24,9 +24,9 @@ class SportsMatcherTest {
     }
 
     @Test
-    fun oneTeamAndLeagueIsStrong() {
+    fun oneTeamAndLeagueIsLikely() {
         val hits = rank("NBA Basketball: Boston Celtics")
-        assertEquals(SportsMatchConfidence.STRONG, hits.single().confidence)
+        assertEquals(SportsMatchConfidence.LIKELY, hits.single().confidence)
         assertTrue(hits.single().reason.contains("NBA"))
     }
 
@@ -183,4 +183,50 @@ class SportsMatcherTest {
             epgChannelId = if (programmes.isEmpty()) null else "epg1",
             directUrl = null,
         )
+
+    @Test fun channelLimitMatchesAndroidTvAndDoesNotCountHiddenChannels() {
+        val listing = programme("NBA: Boston Celtics vs Los Angeles Lakers", now - 3600000L)
+        val channels = (1L..43L).map { channel("Feed $it", listOf(listing)).copy(streamId = it) }
+        val hits = SportsMatcher.rank(game, channels, { listOf(listing) }, now, setOf(channels.first().key), emptySet())
+        assertEquals(40, hits.size)
+        assertTrue(hits.none { it.channel == channels.first() })
+    }
+
+    @Test fun liveGameRejectsLoopChannelsOtherOpponentsAndExpiredAirings() {
+        val listing = programme("Lakers vs Celtics", now - 3600000L)
+        val channels = listOf("24/7: Sanford and Son", "NBA 1 Lakers vs Knicks", "Arena", "Live feed")
+            .mapIndexed { i, name -> channel(name).copy(streamId = i.toLong()) }
+        val hits = SportsMatcher.rank(game.copy(state = "in"), channels, {
+            when (it.name) {
+                "Arena" -> listOf(listing.copy(stopMs = now))
+                "NBA 1 Lakers vs Knicks" -> emptyList()
+                else -> listOf(listing)
+            }
+        }, now, emptySet(), emptySet())
+        assertEquals(listOf("Live feed"), hits.map { it.channel.name })
+    }
+
+    @Test fun hockeyUsesLeagueOrderAndPeriodClock() {
+        val sharks = game.copy(league = sportsLeagues.first { it.id == "hockey/nhl" }, state = "in",
+            statusShort = "10:00 - 3rd")
+        val other = sharks.copy(league = sportsLeagues.first { it.id == "hockeytech/ahl" }, startMs = now - 1000)
+        val state = SportsUiState(mode = SportsViewMode.ALL_EVENTS, selectedSport = "Hockey",
+            games = listOf(other, sharks), leagueFollows = setOf(other.league.id, sharks.league.id))
+        assertEquals(listOf("NHL", "AHL"), state.leaguesForSport().take(2).map { it.short })
+        assertEquals(sharks, state.eventSections().first().second.first())
+        assertEquals("3rd · 10:00", sharks.liveClock())
+        assertEquals(5f / 6f, sharks.progress(now))
+    }
+
+    @Test fun liveMatchesPreferBothTeamsAndLimitNetworkBackups() {
+        val channels = (listOf("NBA: Lakers vs Celtics", "Lakers", "ESPN South") +
+            (1..15).map { "ESPN $it" }).mapIndexed { index, name -> channel(name).copy(streamId = index.toLong()) }
+        val hits = SportsMatcher.rank(game.copy(state = "in"), channels, {
+            if (it.name == "ESPN South") listOf(programme("Cooking", now)) else emptyList()
+        }, now, emptySet(), emptySet())
+        assertTrue(hits.first().strong)
+        assertEquals("NBA: Lakers vs Celtics", hits.first().channel.name)
+        assertEquals(9, hits.size)
+        assertTrue(hits.none { it.channel.name in setOf("Lakers", "ESPN South") })
+    }
 }

@@ -14,6 +14,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -46,6 +47,7 @@ import com.nuvio.app.features.addons.ManagedAddon
 import com.nuvio.app.features.addons.enabledAddons
 import com.nuvio.app.features.servers.ServerRepository
 import com.nuvio.app.features.addons.firstEnabledManifestError
+import com.nuvio.app.features.calendar.CalendarRepository
 import com.nuvio.app.features.cloud.CloudLibraryContentType
 import com.nuvio.app.features.cloud.CloudLibraryRepository
 import com.nuvio.app.features.cloud.CloudLibraryUiState
@@ -60,6 +62,10 @@ import com.nuvio.app.features.home.components.HomeContinueWatchingSection
 import com.nuvio.app.features.home.components.HomeEmptyStateCard
 import com.nuvio.app.features.home.components.HomeHeroReservedSpace
 import com.nuvio.app.features.home.components.HomeHeroSection
+import com.nuvio.app.features.home.components.DesktopResumeHero
+import com.nuvio.app.features.home.components.HomeSelection
+import com.nuvio.app.features.home.components.LocalHomePreview
+import androidx.compose.runtime.CompositionLocalProvider
 import com.nuvio.app.features.home.components.HomeSkeletonHero
 import com.nuvio.app.features.home.components.HomeSkeletonRow
 import com.nuvio.app.features.home.components.ContinueWatchingLayout
@@ -141,6 +147,7 @@ fun HomeScreen(
     continueWatchingDisintegrationRequest: DisintegrationRequest<String>? = null,
     onFolderClick: ((collectionId: String, folderId: String) -> Unit)? = null,
     onFirstCatalogRendered: (() -> Unit)? = null,
+    onHomeEpisodes: ((List<ContinueWatchingItem>) -> Unit)? = null,
 ) {
     LaunchedEffect(Unit) {
         withContext(Dispatchers.Default) {
@@ -527,6 +534,37 @@ fun HomeScreen(
         )
     }
 
+    val libraryPremiereSeries by CalendarRepository.premieres.collectAsStateWithLifecycle(initialValue = emptyList())
+    var libraryPremiereClockMs by remember { mutableLongStateOf(WatchProgressClock.nowEpochMs()) }
+    LaunchedEffect(libraryPremiereSeries) {
+        while (true) {
+            val nowMs = WatchProgressClock.nowEpochMs()
+            libraryPremiereClockMs = nowMs
+            val nextMs = nextLibraryPremiereChangeMs(libraryPremiereSeries, nowMs) ?: break
+            delay((nextMs - nowMs + PREMIERE_RECHECK_MARGIN_MS).coerceAtMost(PREMIERE_RECHECK_MAX_WAIT_MS))
+        }
+    }
+    val libraryPremiereItems = remember(
+        libraryPremiereSeries,
+        libraryPremiereClockMs,
+        continueWatchingPreferences.dismissedNextUpKeys,
+        continueWatchingPreferences.showUnairedNextUp,
+        continueWatchingPreferences.showPremieresInCw,
+    ) {
+        if (!continueWatchingPreferences.showPremieresInCw) return@remember emptyMap()
+        libraryPremiereItems(
+            series = libraryPremiereSeries,
+            nowMs = libraryPremiereClockMs,
+            dismissedNextUpKeys = continueWatchingPreferences.dismissedNextUpKeys,
+            showUnairedNextUp = continueWatchingPreferences.showUnairedNextUp,
+        )
+    }
+    ScreenActivityEffect(activeProfileId) { active ->
+        if (!active) return@ScreenActivityEffect
+        delay(PREMIERE_REFRESH_DELAY_MS)
+        CalendarRepository.premiereRefreshIds.collect { ids -> CalendarRepository.refresh(ids) }
+    }
+
     val cwPosterPattern by remember {
         val repo = com.nuvio.app.core.poster.CustomPosterUrlRepository
         repo.ensureLoaded()
@@ -535,10 +573,32 @@ fun HomeScreen(
         }
     }.collectAsStateWithLifecycle(initialValue = com.nuvio.app.core.poster.CustomPosterUrlRepository.patternForScreen(com.nuvio.app.core.poster.CustomPosterScreen.CONTINUE_WATCHING))
 
+    val bells by com.nuvio.app.features.calendar.events.CalendarBells.snapshot.collectAsStateWithLifecycle()
+    val bellItems by androidx.compose.runtime.produceState(
+        emptyMap<String, Pair<Long, ContinueWatchingItem>>(), activeProfileId, bells, watchedUiState.watchedKeys,
+        continueWatchingPreferences.showUnairedNextUp, continueWatchingPreferences.dismissedNextUpKeys,
+        watchProgressUiState.hiddenContentIds,
+    ) {
+        value = emptyMap()
+        if (bells.profile != activeProfileId || bells.titles.isEmpty()) return@produceState
+        while (true) {
+            val releases = com.nuvio.app.features.calendar.events.CalendarReleasesRepository.load(bells.titles, bellsOnly = true)
+            value = com.nuvio.app.features.calendar.events.bellHomeReleases(
+                releases, WatchProgressClock.nowEpochMs(), continueWatchingPreferences.showUnairedNextUp,
+                watchProgressUiState.hiddenContentIds + continueWatchingPreferences.dismissedNextUpKeys,
+            ) { row ->
+                WatchProgressRepository.isDroppedShow(row.contentId) ||
+                    WatchedRepository.isWatched(row.contentId, row.type, row.season, row.episode)
+            }
+            delay(60_000L)
+        }
+    }
     val allContinueWatchingItems = remember(
+        bellItems,
         visibleContinueWatchingEntries,
         cachedInProgressItems,
         effectivNextUpItems,
+        libraryPremiereItems,
         nextUpSuppressedSeriesIds,
         continueWatchingPreferences.sortMode,
         cloudLibraryUiState,
@@ -547,12 +607,12 @@ fun HomeScreen(
         buildHomeContinueWatchingItems(
             visibleEntries = visibleContinueWatchingEntries,
             cachedInProgressByProgressKey = cachedInProgressItems,
-            nextUpItemsBySeries = effectivNextUpItems,
+            nextUpItemsBySeries = effectivNextUpItems.withLibraryPremieres(libraryPremiereItems).withLibraryPremieres(bellItems),
             nextUpSuppressedSeriesIds = nextUpSuppressedSeriesIds,
             sortMode = continueWatchingPreferences.sortMode,
             todayIsoDate = CurrentDateProvider.todayIsoDate(),
             cloudLibraryUiState = cloudLibraryUiState,
-        ).let { items ->
+        ).withoutShownPremieres().let { items ->
             items.withCustomPosterUrls(cwPosterPattern)
         }
     }
@@ -569,14 +629,20 @@ fun HomeScreen(
     val shuffledContinueWatchingItems = remember(rawShuffledContinueWatchingItems, cwPosterPattern) {
         rawShuffledContinueWatchingItems.withCustomPosterUrls(cwPosterPattern)
     }
+    val enrichedProgress = com.nuvio.app.features.iptv.rememberVodProgress(shuffledContinueWatchingItems, activeProfileId)
     val (continueWatchingItems, upcomingItems) = remember(
-        shuffledContinueWatchingItems,
+        enrichedProgress,
         continueWatchingPreferences.sortMode,
     ) {
         splitUpcomingItems(
-            items = shuffledContinueWatchingItems,
+            items = enrichedProgress,
             mode = continueWatchingPreferences.sortMode,
         )
+    }
+    LaunchedEffect(activeProfileId, continueWatchingItems, upcomingItems) {
+        onHomeEpisodes?.invoke((continueWatchingItems + upcomingItems).filter {
+            !it.released.isNullOrBlank() && (it.isNextUp || it.isReleaseAlert)
+        })
     }
     val hasContinueWatchingRows = continueWatchingItems.isNotEmpty() || upcomingItems.isNotEmpty()
 
@@ -926,9 +992,18 @@ fun HomeScreen(
         }
     }
     val hasRenderableHomeRows = homeUiState.sections.isNotEmpty() || hasRenderableCollectionRows
+    val desktopResumeHero = if (isDesktop && continueWatchingPreferences.isVisible) {
+        continueWatchingItems.firstOrNull {
+            !it.isReleaseAlert && !it.isNextUp && !it.isWatched &&
+                (!it.background.isNullOrBlank() || !it.rawBackgroundUrl.isNullOrBlank() ||
+                    !it.episodeThumbnail.isNullOrBlank())
+        }
+    } else {
+        null
+    }
     val showHeroSlot = shouldShowHomeHeroSlot(
         heroEnabled = homeSettingsUiState.heroEnabled,
-        hasHeroItems = homeUiState.heroItems.isNotEmpty(),
+        hasHeroItems = desktopResumeHero != null || homeUiState.heroItems.isNotEmpty(),
         isResolvingHeroSources = isResolvingHeroSources,
         hasRenderableHomeRows = hasRenderableHomeRows,
     )
@@ -938,6 +1013,7 @@ fun HomeScreen(
         showHeroSlot = showHeroSlot,
     )
     val showHeroSkeleton = showHeroSlot &&
+        desktopResumeHero == null &&
         homeUiState.heroItems.isEmpty() &&
         isResolvingHeroSources
     val isInitialHomeContentLoading = shouldShowInitialHomeLoading(
@@ -947,7 +1023,7 @@ fun HomeScreen(
     )
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        val homeSectionPadding = homeSectionHorizontalPaddingForWidth(maxWidth.value)
+        val homeSectionPadding = if (isDesktop) (maxWidth * 0.046f).coerceIn(26.dp, 80.dp) else homeSectionHorizontalPaddingForWidth(maxWidth.value)
         val posterCardStyle = rememberPosterCardStyleUiState()
         if (isDesktop && sectionsMap.isNotEmpty()) {
             val platformContext = coil3.compose.LocalPlatformContext.current
@@ -1045,108 +1121,180 @@ fun HomeScreen(
             }
         }
 
+        val defaultSelection = desktopResumeHero?.let { HomeSelection.Resume(it) }
+            ?: homeUiState.heroItems.firstOrNull()?.let { HomeSelection.Poster(it) }
+        val pinned = isDesktop && showHeroSlot && defaultSelection != null && maxHeight >= 490.dp
+        var selection by remember(activeProfileId, continueWatchingPreferences.isVisible) {
+            mutableStateOf<HomeSelection?>(null)
+        }
+        val updateSelection = remember(activeProfileId, continueWatchingPreferences.isVisible) {
+            { value: HomeSelection -> selection = value }
+        }
+        val heroHeight = if (pinned) maxHeight * 0.47f else 0.dp
         val heroStretchState = rememberHeroStretchState(homeListState)
-        val heroStretchModifier = if (showHeroSlot) {
-            Modifier.heroStretchOverscroll(heroStretchState)
-        } else {
-            Modifier
+        val heroStretchModifier = when {
+            pinned -> Modifier.padding(top = heroHeight)
+            showHeroSlot -> Modifier.heroStretchOverscroll(heroStretchState)
+            else -> Modifier
+        }
+        val effectiveTopPadding = if (showHeroSlot) 0.dp else topChromePadding
+        if (pinned) {
+            DesktopResumeHero(
+                selection = when (val current = selection) {
+                    is HomeSelection.Resume -> (continueWatchingItems + upcomingItems).firstOrNull {
+                        it.videoId == current.item.videoId && it.parentMetaId == current.item.parentMetaId
+                    }?.let { HomeSelection.Resume(it) }
+                    else -> current
+                } ?: checkNotNull(defaultSelection),
+                height = heroHeight, horizontalPadding = homeSectionPadding,
+                onResume = onContinueWatchingClick, onOpen = onPosterClick,
+            )
         }
 
-        val effectiveTopPadding = if (showHeroSlot) {
-            0.dp
-        } else {
-            topChromePadding
-        }
+        CompositionLocalProvider(LocalHomePreview provides if (pinned) updateSelection else null) {
+            NuvioScreen(
+                modifier = Modifier.fillMaxSize().then(heroStretchModifier),
+                horizontalPadding = 0.dp,
+                topPadding = effectiveTopPadding,
+                listState = homeListState,
+            ) {
+                if (showHeroSlot && !pinned) {
+                    item(key = "home_hero", contentType = "hero") {
+                        val homeHeroState = rememberHomeHeroState(homeUiState.heroItems)
+                        Crossfade(
+                            targetState = showHeroSkeleton,
+                            modifier = Modifier.nuvioHorizontalScrollBleed(LocalVerticalBarPadding.current),
+                            animationSpec = tween(320),
+                            label = "HomeHeroLoading",
+                        ) { isLoading ->
+                            when {
+                                desktopResumeHero != null -> DesktopResumeHero(
+                                    selection = HomeSelection.Resume(desktopResumeHero),
+                                    onOpen = onPosterClick,
+                                    height = (maxHeight * 0.56f).coerceIn(320.dp, 520.dp),
+                                    horizontalPadding = homeSectionPadding,
+                                    onResume = onContinueWatchingClick,
+                                )
 
-        NuvioScreen(
-            modifier = Modifier.fillMaxSize().then(heroStretchModifier),
-            horizontalPadding = 0.dp,
-            topPadding = effectiveTopPadding,
-            listState = homeListState,
-        ) {
-            if (showHeroSlot) {
-                item(key = "home_hero", contentType = "hero") {
-                    val homeHeroState = rememberHomeHeroState(homeUiState.heroItems)
-                    Crossfade(
-                        targetState = showHeroSkeleton,
-                        modifier = Modifier.nuvioHorizontalScrollBleed(LocalVerticalBarPadding.current),
-                        animationSpec = tween(320),
-                        label = "HomeHeroLoading",
-                    ) { isLoading ->
-                        when {
-                            isLoading -> HomeSkeletonHero(
-                                modifier = Modifier,
-                                viewportHeight = maxHeight,
-                                mobileBelowSectionHeightHint = mobileHeroBelowSectionHeightHint,
-                                sectionPadding = if (isDesktop) homeSectionPadding else null,
-                            )
+                                isLoading -> HomeSkeletonHero(
+                                    modifier = Modifier,
+                                    viewportHeight = maxHeight,
+                                    mobileBelowSectionHeightHint = mobileHeroBelowSectionHeightHint,
+                                    sectionPadding = if (isDesktop) homeSectionPadding else null,
+                                )
 
-                            homeUiState.heroItems.isNotEmpty() -> HomeHeroSection(
-                                items = homeHeroState.items,
-                                modifier = Modifier,
-                                viewportHeight = maxHeight,
-                                mobileBelowSectionHeightHint = mobileHeroBelowSectionHeightHint,
-                                sectionPadding = if (isDesktop) homeSectionPadding else null,
-                                listState = homeListState,
-                                stretchPx = { heroStretchState.stretchPx },
-                                showImdbRating = homeHeroState.showImdbRating,
-                                showMdbListRatings = homeHeroState.showMdbListRatings,
-                                onItemClick = onPosterClick,
-                            )
+                                homeUiState.heroItems.isNotEmpty() -> HomeHeroSection(
+                                    items = homeHeroState.items,
+                                    modifier = Modifier,
+                                    viewportHeight = maxHeight,
+                                    mobileBelowSectionHeightHint = mobileHeroBelowSectionHeightHint,
+                                    sectionPadding = if (isDesktop) homeSectionPadding else null,
+                                    listState = homeListState,
+                                    stretchPx = { heroStretchState.stretchPx },
+                                    showImdbRating = homeHeroState.showImdbRating,
+                                    showMdbListRatings = homeHeroState.showMdbListRatings,
+                                    onItemClick = onPosterClick,
+                                )
 
-                            else -> HomeHeroReservedSpace(
-                                modifier = Modifier,
-                                viewportHeight = maxHeight,
-                                mobileBelowSectionHeightHint = mobileHeroBelowSectionHeightHint,
-                            )
+                                else -> HomeHeroReservedSpace(
+                                    modifier = Modifier,
+                                    viewportHeight = maxHeight,
+                                    mobileBelowSectionHeightHint = mobileHeroBelowSectionHeightHint,
+                                )
+                            }
                         }
                     }
                 }
-            }
 
-            when {
-                isInitialHomeContentLoading -> {
-                    homeContinueWatchingSections(
-                        preferences = continueWatchingPreferences,
-                        continueWatchingItems = continueWatchingItems,
-                        upcomingItems = upcomingItems,
-                        dataSourceKey = effectiveWatchProgressSource,
-                        sectionPadding = homeSectionPadding,
-                        layout = continueWatchingLayout,
-                        continueWatchingListState = continueWatchingListState,
-                        upcomingListState = upcomingListState,
-                        onItemClick = onContinueWatchingClick,
-                        onItemLongPress = onContinueWatchingLongPress,
-                        disintegrationRequest = continueWatchingDisintegrationRequest,
-                    )
-                    items(
-                        count = 3,
-                        key = { "home_skeleton_$it" },
-                        contentType = { "skeleton" },
-                    ) {
-                        HomeSkeletonRow(
-                            horizontalPadding = if (isDesktop) homeSectionPadding else 16.dp,
+                when {
+                    isInitialHomeContentLoading -> {
+                        homeContinueWatchingSections(
+                            preferences = continueWatchingPreferences,
+                            continueWatchingItems = continueWatchingItems,
+                            upcomingItems = upcomingItems,
+                            dataSourceKey = effectiveWatchProgressSource,
+                            sectionPadding = homeSectionPadding,
+                            layout = continueWatchingLayout,
+                            continueWatchingListState = continueWatchingListState,
+                            upcomingListState = upcomingListState,
+                            onItemClick = onContinueWatchingClick,
+                            onItemLongPress = onContinueWatchingLongPress,
+                            disintegrationRequest = continueWatchingDisintegrationRequest,
                         )
+                        items(
+                            count = 3,
+                            key = { "home_skeleton_$it" },
+                            contentType = { "skeleton" },
+                        ) {
+                            HomeSkeletonRow(
+                                horizontalPadding = if (isDesktop) homeSectionPadding else 16.dp,
+                            )
+                        }
                     }
-                }
 
-                !hasActiveAddons && !hasServerLibraries && !hasRenderableCollectionRows -> {
-                    homeContinueWatchingSections(
-                        preferences = continueWatchingPreferences,
-                        continueWatchingItems = continueWatchingItems,
-                        upcomingItems = upcomingItems,
-                        dataSourceKey = effectiveWatchProgressSource,
-                        sectionPadding = homeSectionPadding,
-                        layout = continueWatchingLayout,
-                        continueWatchingListState = continueWatchingListState,
-                        upcomingListState = upcomingListState,
-                        onItemClick = onContinueWatchingClick,
-                        onItemLongPress = onContinueWatchingLongPress,
-                        disintegrationRequest = continueWatchingDisintegrationRequest,
-                    )
-                    item(key = "home_empty", contentType = "empty") {
-                        when {
-                            networkStatusUiState.isOfflineLike && addonManifestErrorMessage != null -> {
+                    !hasActiveAddons && !hasServerLibraries && !hasRenderableCollectionRows -> {
+                        homeContinueWatchingSections(
+                            preferences = continueWatchingPreferences,
+                            continueWatchingItems = continueWatchingItems,
+                            upcomingItems = upcomingItems,
+                            dataSourceKey = effectiveWatchProgressSource,
+                            sectionPadding = homeSectionPadding,
+                            layout = continueWatchingLayout,
+                            continueWatchingListState = continueWatchingListState,
+                            upcomingListState = upcomingListState,
+                            onItemClick = onContinueWatchingClick,
+                            onItemLongPress = onContinueWatchingLongPress,
+                            disintegrationRequest = continueWatchingDisintegrationRequest,
+                        )
+                        item(key = "home_empty", contentType = "empty") {
+                            when {
+                                networkStatusUiState.isOfflineLike && addonManifestErrorMessage != null -> {
+                                    NuvioNetworkOfflineCard(
+                                        condition = networkStatusUiState.condition,
+                                        modifier = Modifier.padding(
+                                            horizontal = if (isDesktop) homeSectionPadding else 16.dp,
+                                        ),
+                                        onRetry = {
+                                            NetworkStatusRepository.requestRefresh(force = true)
+                                            AddonRepository.refreshAll()
+                                        },
+                                    )
+                                }
+
+                                addonManifestErrorMessage != null -> {
+                                    HomeEmptyStateCard(
+                                        modifier = Modifier.padding(
+                                            horizontal = if (isDesktop) homeSectionPadding else 16.dp,
+                                        ),
+                                        title = stringResource(Res.string.home_load_failed_title),
+                                        message = addonManifestErrorMessage,
+                                        actionLabel = stringResource(Res.string.action_retry),
+                                        onActionClick = {
+                                            NetworkStatusRepository.requestRefresh(force = true)
+                                            AddonRepository.refreshAll()
+                                        },
+                                    )
+                                }
+
+                                else -> {
+                                    HomeEmptyStateCard(
+                                        modifier = Modifier.padding(
+                                            horizontal = if (isDesktop) homeSectionPadding else 16.dp,
+                                        ),
+                                        title = stringResource(Res.string.home_empty_no_sources_title),
+                                        message = stringResource(Res.string.home_empty_no_sources_message),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    homeUiState.sections.isEmpty() && homeUiState.heroItems.isEmpty() &&
+                        (!continueWatchingPreferences.isVisible || !hasContinueWatchingRows) &&
+                        !hasRenderableCollectionRows -> {
+                        item(key = "home_empty", contentType = "empty") {
+                            val loadFailed = !homeUiState.errorMessage.isNullOrBlank()
+                            if (networkStatusUiState.isOfflineLike && loadFailed) {
                                 NuvioNetworkOfflineCard(
                                     condition = networkStatusUiState.condition,
                                     modifier = Modifier.padding(
@@ -1154,151 +1302,106 @@ fun HomeScreen(
                                     ),
                                     onRetry = {
                                         NetworkStatusRepository.requestRefresh(force = true)
-                                        AddonRepository.refreshAll()
-                                    },
-                                )
-                            }
-
-                            addonManifestErrorMessage != null -> {
-                                HomeEmptyStateCard(
-                                    modifier = Modifier.padding(
-                                        horizontal = if (isDesktop) homeSectionPadding else 16.dp,
-                                    ),
-                                    title = stringResource(Res.string.home_load_failed_title),
-                                    message = addonManifestErrorMessage,
-                                    actionLabel = stringResource(Res.string.action_retry),
-                                    onActionClick = {
-                                        NetworkStatusRepository.requestRefresh(force = true)
-                                        AddonRepository.refreshAll()
-                                    },
-                                )
-                            }
-
-                            else -> {
-                                HomeEmptyStateCard(
-                                    modifier = Modifier.padding(
-                                        horizontal = if (isDesktop) homeSectionPadding else 16.dp,
-                                    ),
-                                    title = stringResource(Res.string.home_empty_no_sources_title),
-                                    message = stringResource(Res.string.home_empty_no_sources_message),
-                                )
-                            }
-                        }
-                    }
-                }
-
-                homeUiState.sections.isEmpty() && homeUiState.heroItems.isEmpty() &&
-                    (!continueWatchingPreferences.isVisible || !hasContinueWatchingRows) &&
-                    !hasRenderableCollectionRows -> {
-                    item(key = "home_empty", contentType = "empty") {
-                        val loadFailed = !homeUiState.errorMessage.isNullOrBlank()
-                        if (networkStatusUiState.isOfflineLike && loadFailed) {
-                            NuvioNetworkOfflineCard(
-                                condition = networkStatusUiState.condition,
-                                modifier = Modifier.padding(
-                                    horizontal = if (isDesktop) homeSectionPadding else 16.dp,
-                                ),
-                                onRetry = {
-                                    NetworkStatusRepository.requestRefresh(force = true)
-                                    HomeRepository.refresh(AddonRepository.uiState.value.addons.enabledAddons(), force = true)
-                                },
-                            )
-                        } else {
-                            HomeEmptyStateCard(
-                                modifier = Modifier.padding(
-                                    horizontal = if (isDesktop) homeSectionPadding else 16.dp,
-                                ),
-                                title = stringResource(
-                                    if (loadFailed) {
-                                        Res.string.home_load_failed_title
-                                    } else {
-                                        Res.string.home_empty_no_rows_title
-                                    },
-                                ),
-                                message = homeUiState.errorMessage
-                                    ?: stringResource(Res.string.home_empty_no_rows_message),
-                                actionLabel = if (loadFailed) stringResource(Res.string.action_retry) else null,
-                                onActionClick = if (loadFailed) {
-                                    {
-                                        NetworkStatusRepository.requestRefresh(force = true)
                                         HomeRepository.refresh(AddonRepository.uiState.value.addons.enabledAddons(), force = true)
-                                    }
-                                } else {
-                                    null
-                                },
-                            )
-                        }
-                    }
-                }
-
-                else -> {
-                    homeContinueWatchingSections(
-                        preferences = continueWatchingPreferences,
-                        continueWatchingItems = continueWatchingItems,
-                        upcomingItems = upcomingItems,
-                        dataSourceKey = effectiveWatchProgressSource,
-                        sectionPadding = homeSectionPadding,
-                        layout = continueWatchingLayout,
-                        continueWatchingListState = continueWatchingListState,
-                        upcomingListState = upcomingListState,
-                        onItemClick = onContinueWatchingClick,
-                        onItemLongPress = onContinueWatchingLongPress,
-                        disintegrationRequest = continueWatchingDisintegrationRequest,
-                    )
-
-                    keyedEnabledHomeItems.forEach { keyedSettingsItem ->
-                        val settingsItem = keyedSettingsItem.value
-                        if (settingsItem.isCollection) {
-                            val collection = collectionsMap[settingsItem.key]
-                            if (collection != null) {
-                                item(key = keyedSettingsItem.lazyKey, contentType = "collection") {
-                                    HomeCollectionRowSection(
-                                        collection = collection,
-                                        modifier = Modifier.padding(bottom = 12.dp),
-                                        sectionPadding = homeSectionPadding,
-                                        animateGifs = animateCollectionGifs,
-                                        onFolderClick = onFolderClick,
-                                    )
-                                }
-                            }
-                        } else {
-                            val section = sectionsMap[settingsItem.key]
-                            if (section != null && section.items.isNotEmpty()) {
-                                item(key = keyedSettingsItem.lazyKey, contentType = "catalog") {
-                                    val viewAllClick = remember(onCatalogClick, section, homeCatalogPreviewLimit) {
-                                        if (section.canOpenCatalog(homeCatalogPreviewLimit)) {
-                                            onCatalogClick?.let { cb -> { cb(section) } }
+                                    },
+                                )
+                            } else {
+                                HomeEmptyStateCard(
+                                    modifier = Modifier.padding(
+                                        horizontal = if (isDesktop) homeSectionPadding else 16.dp,
+                                    ),
+                                    title = stringResource(
+                                        if (loadFailed) {
+                                            Res.string.home_load_failed_title
                                         } else {
-                                            null
-                                        }
-                                    }
-                                    HomeCatalogRowSection(
-                                        section = section,
-                                        entries = if (isDesktop) {
-                                            // The row is lazy, so desktop can expose the fetched catalog without
-                                            // composing every poster up front. Mobile keeps its compact preview.
-                                            section.items
-                                        } else {
-                                            section.items.take(homeCatalogPreviewLimit)
+                                            Res.string.home_empty_no_rows_title
                                         },
-                                        modifier = Modifier.padding(bottom = 12.dp),
-                                        sectionPadding = homeSectionPadding,
-                                        onViewAllClick = viewAllClick,
-                                        watchedKeys = watchedUiState.watchedKeys,
-                                        fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
-                                        onPosterClick = onPosterClick,
-                                        onPosterLongClick = onPosterLongClick,
-                                    )
-                                }
+                                    ),
+                                    message = homeUiState.errorMessage
+                                        ?: stringResource(Res.string.home_empty_no_rows_message),
+                                    actionLabel = if (loadFailed) stringResource(Res.string.action_retry) else null,
+                                    onActionClick = if (loadFailed) {
+                                        {
+                                            NetworkStatusRepository.requestRefresh(force = true)
+                                            HomeRepository.refresh(AddonRepository.uiState.value.addons.enabledAddons(), force = true)
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                )
                             }
                         }
                     }
 
-                    if (homeUiState.isLoading) {
-                        item(key = "home_loading_more_catalogs", contentType = "skeleton") {
-                            HomeSkeletonRow(
-                                horizontalPadding = if (isDesktop) homeSectionPadding else 16.dp,
-                            )
+                    else -> {
+                        homeContinueWatchingSections(
+                            preferences = continueWatchingPreferences,
+                            continueWatchingItems = continueWatchingItems,
+                            upcomingItems = upcomingItems,
+                            dataSourceKey = effectiveWatchProgressSource,
+                            sectionPadding = homeSectionPadding,
+                            layout = continueWatchingLayout,
+                            continueWatchingListState = continueWatchingListState,
+                            upcomingListState = upcomingListState,
+                            onItemClick = onContinueWatchingClick,
+                            onItemLongPress = onContinueWatchingLongPress,
+                            disintegrationRequest = continueWatchingDisintegrationRequest,
+                        )
+
+                        keyedEnabledHomeItems.forEach { keyedSettingsItem ->
+                            val settingsItem = keyedSettingsItem.value
+                            if (settingsItem.isCollection) {
+                                val collection = collectionsMap[settingsItem.key]
+                                if (collection != null) {
+                                    item(key = keyedSettingsItem.lazyKey, contentType = "collection") {
+                                        HomeCollectionRowSection(
+                                            collection = collection,
+                                            modifier = Modifier.padding(bottom = 12.dp),
+                                            sectionPadding = homeSectionPadding,
+                                            animateGifs = animateCollectionGifs,
+                                            onFolderClick = onFolderClick,
+                                        )
+                                    }
+                                }
+                            } else {
+                                val section = sectionsMap[settingsItem.key]
+                                if (section != null && section.items.isNotEmpty()) {
+                                    item(key = keyedSettingsItem.lazyKey, contentType = "catalog") {
+                                        val viewAllClick = remember(onCatalogClick, section, homeCatalogPreviewLimit) {
+                                            if (section.canOpenCatalog(homeCatalogPreviewLimit)) {
+                                                onCatalogClick?.let { cb -> { cb(section) } }
+                                            } else {
+                                                null
+                                            }
+                                        }
+                                        HomeCatalogRowSection(
+                                            section = section,
+                                            entries = if (isDesktop) {
+                                                // The row is lazy, so desktop can expose the fetched catalog without
+                                                // composing every poster up front. Mobile keeps its compact preview.
+                                                section.items
+                                            } else {
+                                                section.items.take(homeCatalogPreviewLimit)
+                                            },
+                                            modifier = Modifier.padding(bottom = 12.dp),
+                                            sectionPadding = homeSectionPadding,
+                                            onViewAllClick = viewAllClick,
+                                            watchedKeys = watchedUiState.watchedKeys,
+                                            fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
+                                            onPosterClick = onPosterClick,
+                                            onPosterLongClick = onPosterLongClick,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (homeUiState.isLoading) {
+                            item(key = "home_loading_more_catalogs", contentType = "skeleton") {
+                                HomeSkeletonRow(
+                                    horizontalPadding = if (isDesktop) homeSectionPadding else 16.dp,
+                                )
+                            }
                         }
                     }
                 }

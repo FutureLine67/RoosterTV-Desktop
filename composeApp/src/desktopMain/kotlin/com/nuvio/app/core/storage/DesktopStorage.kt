@@ -1,5 +1,6 @@
 package com.nuvio.app.core.storage
 
+import co.touchlab.kermit.Logger
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.nio.file.Files
@@ -12,6 +13,7 @@ import kotlin.io.path.exists
 
 internal object DesktopStorage {
     private val json = Json { ignoreUnknownKeys = true }
+    private val log = Logger.withTag("DesktopStorage")
     private val stores = mutableMapOf<String, Store>()
 
     val rootDir: Path by lazy {
@@ -19,7 +21,11 @@ internal object DesktopStorage {
     }
 
     val cacheDir: Path by lazy {
-        resolveCacheDir().also { Files.createDirectories(it) }
+        runCatching { resolveCacheDir().also { Files.createDirectories(it) } }
+            .getOrElse {
+                Paths.get(System.getProperty("java.io.tmpdir")).resolve("nuvio-cache")
+                    .also { Files.createDirectories(it) }
+            }
     }
 
     fun store(name: String): Store = synchronized(stores) {
@@ -44,14 +50,14 @@ internal object DesktopStorage {
         val osName = System.getProperty("os.name").orEmpty().lowercase(Locale.ROOT)
         val userHome = Paths.get(System.getProperty("user.home").orEmpty())
         return when {
-            osName.contains("mac") -> userHome.resolve("Library/Application Support/RoosterTV")
+            osName.contains("mac") -> userHome.resolve("Library/Application Support/Nuvio")
             osName.contains("win") -> {
                 val appData = System.getenv("APPDATA")?.takeIf { it.isNotBlank() }
                 (appData?.let(Paths::get) ?: userHome.resolve("AppData/Roaming")).resolve("RoosterTV")
             }
             else -> {
                 val xdgConfig = System.getenv("XDG_CONFIG_HOME")?.takeIf { it.isNotBlank() }
-                (xdgConfig?.let(Paths::get) ?: userHome.resolve(".config")).resolve("rooster-tv")
+                (xdgConfig?.let(Paths::get) ?: userHome.resolve(".config")).resolve("nuvio")
             }
         }
     }
@@ -60,14 +66,14 @@ internal object DesktopStorage {
         val osName = System.getProperty("os.name").orEmpty().lowercase(Locale.ROOT)
         val userHome = Paths.get(System.getProperty("user.home").orEmpty())
         return when {
-            osName.contains("mac") -> userHome.resolve("Library/Caches/RoosterTV")
+            osName.contains("mac") -> userHome.resolve("Library/Caches/Nuvio")
             osName.contains("win") -> {
                 val localAppData = System.getenv("LOCALAPPDATA")?.takeIf { it.isNotBlank() }
                 (localAppData?.let(Paths::get) ?: userHome.resolve("AppData/Local")).resolve("RoosterTV/Cache")
             }
             else -> {
                 val xdgCache = System.getenv("XDG_CACHE_HOME")?.takeIf { it.isNotBlank() }
-                (xdgCache?.let(Paths::get) ?: userHome.resolve(".cache")).resolve("rooster-tv")
+                (xdgCache?.let(Paths::get) ?: userHome.resolve(".cache")).resolve("nuvio")
             }
         }
     }
@@ -161,10 +167,13 @@ internal object DesktopStorage {
         }
 
         private fun persist() {
-            Files.createDirectories(file.parent)
-            Files.newOutputStream(file).use { output ->
-                properties.store(output, "Rooster TV desktop preferences")
-            }
+            runCatching {
+                DesktopCache.writeAtomically(file) { pending ->
+                    Files.newOutputStream(pending).use { output ->
+                        properties.store(output, "Nuvio desktop preferences")
+                    }
+                }
+            }.onFailure { error -> log.w(error) { "could not save ${file.fileName}" } }
         }
     }
 }

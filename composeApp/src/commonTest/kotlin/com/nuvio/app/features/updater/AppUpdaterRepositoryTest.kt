@@ -92,28 +92,6 @@ class AppUpdaterRepositoryTest {
         )
     }
 
-    @Test
-    fun releaseAssetDigestBecomesTheExpectedSha256() {
-        val digest = "a".repeat(64)
-        val response = """{
-            "tag_name": "v0.1.45",
-            "assets": [{
-                "name": "roostertv-windows-alpha.msi",
-                "browser_download_url": "https://example.com/app.msi",
-                "digest": "sha256:$digest"
-            }]
-        }"""
-
-        val update = AppUpdaterRepository.selectUpdate(
-            responseBody = response,
-            channel = UpdateChannel.STABLE,
-            supportedAbis = emptyList(),
-            selector = AppUpdateAssetSelector(fileExtensions = listOf(".msi")),
-        )
-
-        assertEquals(digest, update?.assetSha256)
-    }
-
     private fun select(response: String, channel: UpdateChannel): AppUpdate? =
         AppUpdaterRepository.selectUpdate(response, channel, listOf("arm64-v8a"))
 }

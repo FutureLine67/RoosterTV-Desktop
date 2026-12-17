@@ -122,6 +122,15 @@ internal fun HomePosterHoverPreview(
     anchorInteractionSource: MutableInteractionSource? = null,
     content: @Composable (Modifier) -> Unit,
 ) {
+    val preview = LocalHomePreview.current
+    if (preview != null) {
+        androidx.compose.runtime.CompositionLocalProvider(
+            com.nuvio.app.core.ui.LocalPosterFocused provides { preview(HomeSelection.Poster(item)) },
+        ) {
+            content(modifier.homePreview(HomeSelection.Poster(item)))
+        }
+        return
+    }
     if (!isDesktop) {
         content(modifier)
         return

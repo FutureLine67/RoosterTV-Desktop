@@ -23,6 +23,7 @@ data class CachedStreamLink(
     val contentLanguage: String? = null,
     val addonLogo: String? = null,
     val streamDescription: String? = null,
+    val clearKeys: String? = null,
     /** A built-in Usenet release's NZB, kept without its indexer's API key; [url] is then blank. */
     val nzbUrl: String? = null,
     /** The kept release's name, which its binge group and outcome are found by. */
@@ -34,6 +35,12 @@ data class CachedStreamLink(
 )
 
 internal expect fun epochMs(): Long
+
+// The backend issues short-lived tickets. Resolve them afresh on the next launch,
+// even when the user's last-link preference would keep a URL for several days.
+internal fun isTemporaryRoosterStream(url: String): Boolean =
+    url.substringBefore('?').endsWith("/functions/v1/livetv-cloud/v1/stream") &&
+        url.substringAfter('?', "").split('&').any { it.startsWith("ticket=") }
 
 object StreamLinkCacheRepository {
     private val json = Json { ignoreUnknownKeys = true }
@@ -72,12 +79,17 @@ object StreamLinkCacheRepository {
         contentLanguage: String? = null,
         addonLogo: String? = null,
         streamDescription: String? = null,
+        clearKeys: String? = null,
         nzbUrl: String? = null,
         releaseTitle: String? = null,
         publishedAt: Long? = null,
         usenetSeason: Int? = null,
         usenetEpisode: Int? = null,
     ) {
+        if (isTemporaryRoosterStream(url)) {
+            remove(contentKey)
+            return
+        }
         val entry = CachedStreamLink(
             url = url,
             streamName = streamName,
@@ -97,6 +109,7 @@ object StreamLinkCacheRepository {
             contentLanguage = contentLanguage,
             addonLogo = addonLogo,
             streamDescription = streamDescription,
+            clearKeys = clearKeys,
             nzbUrl = nzbUrl,
             releaseTitle = releaseTitle,
             publishedAt = publishedAt,
@@ -121,7 +134,7 @@ object StreamLinkCacheRepository {
             return null
         }
         val age = epochMs() - entry.cachedAtMs
-        if (entry.cachedAtMs <= 0L || age > maxAgeMs) {
+        if (entry.cachedAtMs <= 0L || age > maxAgeMs || isTemporaryRoosterStream(entry.url)) {
             StreamLinkCacheStorage.removeEntry(hashedKey(contentKey))
             return null
         }

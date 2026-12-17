@@ -21,6 +21,5 @@ internal actual fun currentDeviceClientMetadata(): DeviceClientMetadata {
         clientName = "Rooster TV Desktop",
         deviceName = deviceName,
         platform = platform,
-        deviceType = "desktop",
     )
 }

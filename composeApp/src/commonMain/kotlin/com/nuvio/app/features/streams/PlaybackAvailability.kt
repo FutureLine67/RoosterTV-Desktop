@@ -37,6 +37,7 @@ internal class PlaybackAvailability(
         hasCompatiblePlaybackSource(addons, plugins, type, videoId) ||
             MetaDetailsRepository.findEmbeddedStreams(videoId).isNotEmpty() ||
             ServerStreams.canServe(type, videoId) ||
+            com.nuvio.app.features.iptv.OnDemandStreams.available(type) ||
             // Built-in sources are searched on play, so a title can play even with no addon installed.
             UsenetStreamSource.create(type, videoId, season = null, episode = null) != null
 
@@ -92,7 +93,10 @@ internal fun rememberPlaybackAvailability(): PlaybackAvailability {
         UsenetRepository.ensureLoaded()
         UsenetRepository.uiState
     }.collectAsStateWithLifecycle()
-    return remember(addons, plugins, downloads, servers.revision, usenet.sources.ready) {
+    val iptv by remember {
+        com.nuvio.app.features.iptv.IptvRepository.uiState
+    }.collectAsStateWithLifecycle()
+    return remember(addons, plugins, downloads, servers.revision, usenet.sources.ready, iptv.playlists, iptv.vodstackSources) {
         PlaybackAvailability(addons.addons, plugins)
     }
 }

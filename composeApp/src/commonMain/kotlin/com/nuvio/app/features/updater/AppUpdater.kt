@@ -20,8 +20,6 @@ import kotlinx.coroutines.launch
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.getString
 
-private const val autoCheckIntervalMillis = 6L * 60L * 60L * 1000L
-
 data class AppUpdate(
     val tag: String,
     val title: String,
@@ -30,7 +28,6 @@ data class AppUpdate(
     val assetName: String,
     val assetUrl: String,
     val assetSizeBytes: Long?,
-    val assetSha256: String? = null,
 )
 
 data class AppUpdaterUiState(
@@ -82,12 +79,7 @@ class AppUpdaterController internal constructor(
             return
         }
         autoCheckStarted = true
-        scope.launch {
-            while (true) {
-                checkForUpdates(force = false, showNoUpdateFeedback = false)
-                delay(autoCheckIntervalMillis)
-            }
-        }
+        checkForUpdates(force = false, showNoUpdateFeedback = false)
     }
 
     fun checkForUpdates(force: Boolean, showNoUpdateFeedback: Boolean) {
@@ -120,11 +112,7 @@ class AppUpdaterController internal constructor(
 
             result.onSuccess { update ->
                 val remoteNewer = if (channel == UpdateChannel.ALL_RELEASES) {
-                    VersionUtils.isRemoteNewer(update.tag, AppUpdaterPlatform.currentVersionName) ||
-                        (
-                            VersionUtils.parse(update.tag) == null &&
-                                VersionUtils.isRemoteNewerLegacy(update.tag, AppUpdaterPlatform.currentVersionName)
-                            )
+                    VersionUtils.isRemoteNewerLegacy(update.tag, AppUpdaterPlatform.currentVersionName)
                 } else {
                     VersionUtils.isRemoteNewer(update.tag, AppUpdaterPlatform.currentVersionName)
                 }
@@ -145,15 +133,6 @@ class AppUpdaterController internal constructor(
                         showInstallPermissionDialog = false,
                         errorMessage = null,
                     )
-                }
-
-                if (
-                    !force &&
-                    shouldShowDialog &&
-                    _uiState.value.downloadedUpdatePath == null &&
-                    !_uiState.value.isDownloading
-                ) {
-                    downloadUpdateInternal(installWhenReady = false)
                 }
 
                 if (showNoUpdateFeedback && !remoteNewer) {
@@ -213,10 +192,6 @@ class AppUpdaterController internal constructor(
     }
 
     fun downloadUpdate() {
-        downloadUpdateInternal(installWhenReady = true)
-    }
-
-    private fun downloadUpdateInternal(installWhenReady: Boolean) {
         if (_uiState.value.isDownloading) return
         val update = _uiState.value.update ?: return
         if (_uiState.value.isDebugTest) {
@@ -241,7 +216,6 @@ class AppUpdaterController internal constructor(
             val result = AppUpdaterPlatform.downloadUpdateAsset(
                 assetUrl = update.assetUrl,
                 assetName = update.assetName,
-                expectedSha256 = update.assetSha256,
             ) { downloadedBytes, totalBytes ->
                 downloadContext.ensureActive()
                 val progress = if (totalBytes != null && totalBytes > 0L) {
@@ -264,7 +238,7 @@ class AppUpdaterController internal constructor(
                         errorMessage = null,
                     )
                 }
-                if (installWhenReady) installDownloadedUpdate()
+                installDownloadedUpdate()
             }.onFailure { error ->
                 _uiState.update { state ->
                     state.copy(

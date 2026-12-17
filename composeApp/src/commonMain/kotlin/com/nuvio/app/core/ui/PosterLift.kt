@@ -152,6 +152,8 @@ internal class PosterLiftSource(
     }
 }
 
+internal val LocalPosterFocused = androidx.compose.runtime.staticCompositionLocalOf<(() -> Unit)?> { null }
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun Modifier.posterCardClickable(
@@ -230,9 +232,11 @@ internal fun Modifier.posterCardClickable(
             if (isDesktop) {
                 Modifier.controllerFocusable(
                     id = controllerFocusId,
+                    onFocused = LocalPosterFocused.current,
+                    useHaloFocusRing = LocalPosterFocused.current != null,
                     enabled = onClick != null,
                     cornerRadius = zoomCornerRadius,
-                    focusScale = 1.07f,
+                    focusScale = 1.02f,
                     selectLabel = "Open",
                     secondaryActionLabel = if (handleLongClick != null) "Options" else null,
                     onSecondaryAction = handleLongClick,

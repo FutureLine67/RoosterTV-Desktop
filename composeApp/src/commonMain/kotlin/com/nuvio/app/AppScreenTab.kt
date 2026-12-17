@@ -4,12 +4,12 @@ import com.nuvio.app.core.ui.NativeNavigationTab
 
 enum class AppScreenTab {
     Home,
+    Search,
+    Library,
+    Calendar,
     LiveTv,
     Sports,
     OnDemand,
-    Calendar,
-    Search,
-    Library,
     Settings,
     ;
 

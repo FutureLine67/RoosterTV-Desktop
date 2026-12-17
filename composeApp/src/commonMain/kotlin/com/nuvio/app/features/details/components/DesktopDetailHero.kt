@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.filled.Add
@@ -321,6 +323,8 @@ fun DesktopDetailHero(
                 )
             }
             Spacer(modifier = Modifier.height(space.s28))
+            val bell = com.nuvio.app.features.calendar.events.rememberCalendarBell(
+                meta.id, meta.type, meta.name, meta.poster, meta.background, meta.imdbId, meta.releaseInfo)
             val shuffleAction = onShuffleClick?.let { onClick ->
                 DetailSecondaryAction(
                     label = stringResource(if (shuffleEnabled) Res.string.shuffle_stop else Res.string.random_episode_title),
@@ -336,6 +340,11 @@ fun DesktopDetailHero(
                 pinnedAction = shuffleAction?.takeIf { shuffleEnabled },
                 secondaryActions = buildList {
                     if (!shuffleEnabled) shuffleAction?.let(::add)
+                    bell?.let {
+                        add(DetailSecondaryAction(it.label,
+                            if (it.enabled) Icons.Filled.NotificationsActive else Icons.Filled.NotificationsNone,
+                            isActive = it.enabled, onClick = it.toggle))
+                    }
                     add(DetailSecondaryAction(
                         label = if (isWatched) {
                             stringResource(Res.string.hero_mark_unwatched)

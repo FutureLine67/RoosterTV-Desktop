@@ -34,11 +34,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.SportsSoccer
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -59,6 +59,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
@@ -90,20 +91,16 @@ import com.nuvio.app.features.library.LibrarySection
 import com.nuvio.app.features.library.LibrarySortOption
 import com.nuvio.app.features.player.PlayerBackReleaseGuard
 import com.nuvio.app.features.player.PlayerBackRequest
+import com.nuvio.app.features.player.PlayerLaunch
 import com.nuvio.app.features.profiles.ActiveProfileMiniAvatar
 import com.nuvio.app.features.profiles.AvatarCatalogItem
 import com.nuvio.app.features.profiles.AvatarRepository
 import com.nuvio.app.features.profiles.MAX_PROFILES
 import com.nuvio.app.features.profiles.NuvioProfile
-import com.nuvio.app.features.calendar.CalendarTabScreen
-import com.nuvio.app.features.iptv.IptvTabScreen
-import com.nuvio.app.features.player.PlayerLaunch
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.profiles.ProfileSwitcherTab
 import com.nuvio.app.features.profiles.SidebarProfileSwitcherStack
 import com.nuvio.app.features.search.SearchScreen
-import com.nuvio.app.features.sports.SportsRepository
-import com.nuvio.app.features.sports.SportsDashboardScreen
 import com.nuvio.app.features.settings.NavBarStyle
 import com.nuvio.app.features.settings.SettingsScreen
 import com.nuvio.app.features.settings.ThemeSettingsRepository
@@ -114,12 +111,18 @@ import com.nuvio.app.navigation.NuvioNavigator
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeEffect
 import kotlinx.coroutines.flow.Flow
+import com.nuvio.app.core.ui.RoosterBrandTheme
+import com.nuvio.app.features.iptv.IptvTabScreen
+import com.nuvio.app.features.calendar.events.CalendarTabScreen
+import com.nuvio.app.features.calendar.events.CalendarBells
+import com.nuvio.app.features.sports.SportsDashboardScreen
+import androidx.compose.material.icons.filled.CalendarMonth
 import nuvio.composeapp.generated.resources.Res
-import nuvio.composeapp.generated.resources.compose_nav_calendar
 import nuvio.composeapp.generated.resources.compose_nav_home
 import nuvio.composeapp.generated.resources.compose_nav_library
 import nuvio.composeapp.generated.resources.compose_nav_live_tv
 import nuvio.composeapp.generated.resources.compose_nav_on_demand
+import nuvio.composeapp.generated.resources.compose_nav_calendar
 import nuvio.composeapp.generated.resources.compose_nav_sports
 import nuvio.composeapp.generated.resources.compose_nav_profile
 import nuvio.composeapp.generated.resources.compose_nav_search
@@ -130,12 +133,12 @@ import nuvio.composeapp.generated.resources.sidebar_search
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
 
-internal val DesktopSidebarCollapsedWidth = 68.dp
-internal val DesktopSidebarExpandedWidth = 192.dp
-private val DesktopSidebarExpandedContentWidth = 156.dp
-private val DesktopSidebarItemHeight = 56.dp
+internal val DesktopSidebarCollapsedWidth = 116.dp
+internal val DesktopSidebarExpandedWidth = 310.dp
+private val DesktopSidebarExpandedContentWidth = 224.dp
+private val DesktopSidebarItemHeight = 61.dp
 private val DesktopSidebarIconSlotSize = 38.dp
-private val DesktopSidebarIconSize = NuvioTokens.Icon.lg
+private val DesktopSidebarIconSize = 32.dp
 private val DesktopSidebarProfileStackRowHeight = 44.dp
 private val DesktopSidebarProfileStackRowGap = 4.dp
 private val DesktopSidebarProfileStackTopGap = 6.dp
@@ -189,6 +192,7 @@ internal data class AppTabActions(
     val onCloudFilePlay: ((CloudLibraryItem, CloudLibraryFile) -> Unit)? = null,
     val onConnectCloudClick: (() -> Unit)? = null,
     val onDownloadsClick: () -> Unit = {},
+    val onCalendarClick: () -> Unit = {},
     val onContinueWatchingClick: ((ContinueWatchingItem) -> Unit)? = null,
     val onContinueWatchingLongPress: ((ContinueWatchingItem) -> Unit)? = null,
     val onSwitchProfile: (() -> Unit)? = null,
@@ -247,6 +251,31 @@ internal fun AppTabHost(
     actions: AppTabActions,
     modifier: Modifier = Modifier,
 ) {
+    val account by com.nuvio.app.core.auth.AuthRepository.state.collectAsStateWithLifecycle()
+    androidx.compose.runtime.LaunchedEffect(state.profileId, account) {
+        val profile = state.profileId ?: return@LaunchedEffect
+        CalendarBells.open(profile)
+        while (true) {
+            CalendarBells.sync()
+            kotlinx.coroutines.delay(60_000L)
+        }
+    }
+    androidx.compose.runtime.LaunchedEffect(state.profileId) {
+        if (state.profileId != null) {
+            com.nuvio.app.features.iptv.IptvRepository.ensureLoaded()
+            com.nuvio.app.features.sports.SportsRepository.ensureLoaded()
+        }
+    }
+    // The repository shares provider details across tabs. Dismiss only when leaving the owning tab,
+    // not when the player or the catalog opens on top of it.
+    androidx.compose.runtime.DisposableEffect(selectedTab) {
+        onDispose {
+            if (selectedTab == AppScreenTab.Search || selectedTab == AppScreenTab.LiveTv || selectedTab == AppScreenTab.OnDemand) {
+                com.nuvio.app.features.iptv.IptvRepository.closeVodDetails()
+            }
+        }
+    }
+    var homeEpisodes by remember(state.profileId) { mutableStateOf(emptyList<ContinueWatchingItem>()) }
     RootTabHost(
         selectedTab = selectedTab,
         modifier = modifier,
@@ -273,51 +302,57 @@ internal fun AppTabHost(
                         continueWatchingDisintegrationRequest = state.continueWatchingDisintegrationRequest,
                         onFolderClick = actions.onFolderClick,
                         onFirstCatalogRendered = actions.onInitialHomeContentRendered,
+                        onHomeEpisodes = { homeEpisodes = it },
                     )
                 }
             }
 
-            AppScreenTab.LiveTv -> {
+            AppScreenTab.LiveTv -> RoosterBrandTheme {
                 IptvTabScreen(
+                    onOpenCatalog = actions.onPosterClick,
                     modifier = contentModifier,
                     topChromePadding = state.topChromePadding,
                     onPlay = { launch -> actions.onLiveTvPlay?.invoke(launch) },
+                    guideActive = selectedTab == AppScreenTab.LiveTv && state.tabsRouteActiveState.value,
                 )
             }
 
-            AppScreenTab.OnDemand -> {
+            AppScreenTab.OnDemand -> RoosterBrandTheme {
                 IptvTabScreen(
+                    onOpenCatalog = actions.onPosterClick,
                     modifier = contentModifier,
                     topChromePadding = state.topChromePadding,
                     onPlay = { launch -> actions.onLiveTvPlay?.invoke(launch) },
                     startInVod = true,
+                    onDownloads = actions.onDownloadsClick,
                 )
             }
 
-            AppScreenTab.Sports -> {
+            AppScreenTab.Sports -> RoosterBrandTheme {
                 SportsDashboardScreen(
+                    active = selectedTab == AppScreenTab.Sports && state.tabsRouteActiveState.value,
                     modifier = contentModifier,
                     topChromePadding = state.topChromePadding,
                     onPlay = { launch -> actions.onLiveTvPlay?.invoke(launch) },
                     onOpenLiveTv = { actions.onOpenLiveTvTab?.invoke() },
                 )
             }
-
-            AppScreenTab.Calendar -> {
+            AppScreenTab.Calendar -> RoosterBrandTheme {
                 CalendarTabScreen(
+                    homeEpisodes = homeEpisodes,
                     modifier = contentModifier,
                     topChromePadding = state.topChromePadding,
                     onPlay = { launch -> actions.onLiveTvPlay?.invoke(launch) },
                     onOpenLiveTv = { actions.onOpenLiveTvTab?.invoke() },
-                    onOpenSports = { gameId ->
-                        SportsRepository.selectGame(gameId)
-                        actions.onOpenSportsTab?.invoke()
-                    },
+                    active = selectedTab == AppScreenTab.Calendar && state.tabsRouteActiveState.value,
+                    onOpenRelease = { actions.onPosterClick?.invoke(it) },
+                    onOpenEpisodeCalendar = actions.onCalendarClick,
                 )
             }
 
-            AppScreenTab.Search -> {
+            AppScreenTab.Search -> RoosterBrandTheme {
                 SearchScreen(
+                    onPlay = actions.onLiveTvPlay,
                     modifier = contentModifier,
                     topChromePadding = state.topChromePadding,
                     listState = state.searchListState,
@@ -342,11 +377,12 @@ internal fun AppTabHost(
                     onPreviewClick = actions.onPosterClick,
                     onPreviewLongClick = actions.onPosterLongClick,
                     onDownloadsClick = actions.onDownloadsClick,
+                    onCalendarClick = actions.onCalendarClick,
                     disintegrationRequest = state.libraryDisintegrationRequest,
                 )
             }
 
-            AppScreenTab.Settings -> {
+            AppScreenTab.Settings -> RoosterBrandTheme {
                 SettingsScreen(
                     modifier = contentModifier,
                     topChromePadding = state.topChromePadding,
@@ -760,6 +796,7 @@ private fun TabletTopPillItem(
 
 @Composable
 internal fun DesktopHoverSidebar(
+    selectedRailItem: FocusRequester = remember { FocusRequester() },
     selectedTab: AppScreenTab,
     onTabSelected: (AppScreenTab) -> Unit,
     onProfileSelected: (NuvioProfile) -> Unit,
@@ -778,7 +815,7 @@ internal fun DesktopHoverSidebar(
     val activeProfile = profileState.activeProfile
     val profiles = profileState.profiles
     val activeProfileName = activeProfile?.name ?: stringResource(Res.string.compose_nav_profile)
-    val profileTopPadding = statusBarPadding + 18.dp
+    val profileTopPadding = statusBarPadding + 30.dp
     fun selectTab(tab: AppScreenTab) {
         onProfileStackVisibleChange(false)
         onTabSelected(tab)
@@ -809,9 +846,12 @@ internal fun DesktopHoverSidebar(
             } else {
                 0.dp
             }
-            val navColumnHeight = DesktopSidebarItemHeight * AppScreenTab.entries.size
+            // On a TV-height window the seven navigation targets span about 60% of the screen.
+            // Keep space above for the profile and below for Settings at smaller heights.
+            val rowHeight = (maxHeight * 0.085f).coerceIn(42.dp, 82.dp)
+            val navColumnHeight = rowHeight * (AppScreenTab.entries.size - 1) + 11.dp
             val centeredNavTop = ((maxHeight - navColumnHeight) / 2).coerceAtLeast(0.dp)
-            val availableNavOffset = (maxHeight - navColumnHeight - centeredNavTop).coerceAtLeast(0.dp)
+            val availableNavOffset = (maxHeight - navColumnHeight - centeredNavTop - DesktopSidebarItemHeight - 10.dp).coerceAtLeast(0.dp)
             val navColumnOffset = (minNavTop - centeredNavTop)
                 .coerceIn(0.dp, availableNavOffset)
             val animatedNavColumnOffset by animateDpAsState(
@@ -820,7 +860,7 @@ internal fun DesktopHoverSidebar(
                 label = "desktop_sidebar_nav_offset",
             )
 
-            Box(
+            if (sidebarExpanded) Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = profileTopPadding)
@@ -871,6 +911,8 @@ internal fun DesktopHoverSidebar(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 DesktopSidebarItem(
+                    selectedRailItem = selectedRailItem,
+                    rowHeight = rowHeight,
                     id = "sidebar_home",
                     label = stringResource(Res.string.compose_nav_home),
                     selected = selectedTab == AppScreenTab.Home,
@@ -885,62 +927,8 @@ internal fun DesktopHoverSidebar(
                     )
                 }
                 DesktopSidebarItem(
-                    id = "sidebar_live_tv",
-                    label = stringResource(Res.string.compose_nav_live_tv),
-                    selected = selectedTab == AppScreenTab.LiveTv,
-                    expanded = sidebarExpanded,
-                    onClick = { selectTab(AppScreenTab.LiveTv) },
-                ) { color ->
-                    Icon(
-                        imageVector = Icons.Filled.LiveTv,
-                        contentDescription = stringResource(Res.string.compose_nav_live_tv),
-                        modifier = Modifier.size(DesktopSidebarIconSize),
-                        tint = color,
-                    )
-                }
-                DesktopSidebarItem(
-                    id = "sidebar_sports",
-                    label = stringResource(Res.string.compose_nav_sports),
-                    selected = selectedTab == AppScreenTab.Sports,
-                    expanded = sidebarExpanded,
-                    onClick = { selectTab(AppScreenTab.Sports) },
-                ) { color ->
-                    Icon(
-                        imageVector = Icons.Filled.SportsSoccer,
-                        contentDescription = stringResource(Res.string.compose_nav_sports),
-                        modifier = Modifier.size(DesktopSidebarIconSize),
-                        tint = color,
-                    )
-                }
-                DesktopSidebarItem(
-                    id = "sidebar_on_demand",
-                    label = stringResource(Res.string.compose_nav_on_demand),
-                    selected = selectedTab == AppScreenTab.OnDemand,
-                    expanded = sidebarExpanded,
-                    onClick = { selectTab(AppScreenTab.OnDemand) },
-                ) { color ->
-                    Icon(
-                        imageVector = Icons.Rounded.Movie,
-                        contentDescription = stringResource(Res.string.compose_nav_on_demand),
-                        modifier = Modifier.size(DesktopSidebarIconSize),
-                        tint = color,
-                    )
-                }
-                DesktopSidebarItem(
-                    id = "sidebar_calendar",
-                    label = stringResource(Res.string.compose_nav_calendar),
-                    selected = selectedTab == AppScreenTab.Calendar,
-                    expanded = sidebarExpanded,
-                    onClick = { selectTab(AppScreenTab.Calendar) },
-                ) { color ->
-                    Icon(
-                        imageVector = Icons.Filled.CalendarMonth,
-                        contentDescription = stringResource(Res.string.compose_nav_calendar),
-                        modifier = Modifier.size(DesktopSidebarIconSize),
-                        tint = color,
-                    )
-                }
-                DesktopSidebarItem(
+                    selectedRailItem = selectedRailItem,
+                    rowHeight = rowHeight,
                     id = "sidebar_search",
                     label = stringResource(Res.string.compose_nav_search),
                     selected = selectedTab == AppScreenTab.Search,
@@ -955,6 +943,8 @@ internal fun DesktopHoverSidebar(
                     )
                 }
                 DesktopSidebarItem(
+                    selectedRailItem = selectedRailItem,
+                    rowHeight = rowHeight,
                     id = "sidebar_library",
                     label = stringResource(Res.string.compose_nav_library),
                     selected = selectedTab == AppScreenTab.Library,
@@ -969,6 +959,76 @@ internal fun DesktopHoverSidebar(
                     )
                 }
                 DesktopSidebarItem(
+                    selectedRailItem = selectedRailItem,
+                    rowHeight = rowHeight,
+                    id = "sidebar_calendar",
+                    label = stringResource(Res.string.compose_nav_calendar),
+                    selected = selectedTab == AppScreenTab.Calendar,
+                    expanded = sidebarExpanded,
+                    onClick = { selectTab(AppScreenTab.Calendar) },
+                ) { color ->
+                    Icon(
+                        imageVector = Icons.Filled.CalendarMonth,
+                        contentDescription = stringResource(Res.string.compose_nav_calendar),
+                        modifier = Modifier.size(DesktopSidebarIconSize),
+                        tint = color,
+                    )
+                }
+                Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp)
+                    .height(1.dp).background(Color.White.copy(alpha = 0.14f)))
+                DesktopSidebarItem(
+                    selectedRailItem = selectedRailItem,
+                    rowHeight = rowHeight,
+                    id = "sidebar_live_tv",
+                    label = stringResource(Res.string.compose_nav_live_tv),
+                    selected = selectedTab == AppScreenTab.LiveTv,
+                    expanded = sidebarExpanded,
+                    onClick = { selectTab(AppScreenTab.LiveTv) },
+                ) { color ->
+                    Icon(
+                        imageVector = Icons.Filled.LiveTv,
+                        contentDescription = stringResource(Res.string.compose_nav_live_tv),
+                        modifier = Modifier.size(DesktopSidebarIconSize),
+                        tint = color,
+                    )
+                }
+                DesktopSidebarItem(
+                    selectedRailItem = selectedRailItem,
+                    rowHeight = rowHeight,
+                    id = "sidebar_sports",
+                    label = stringResource(Res.string.compose_nav_sports),
+                    selected = selectedTab == AppScreenTab.Sports,
+                    expanded = sidebarExpanded,
+                    onClick = { selectTab(AppScreenTab.Sports) },
+                ) { color ->
+                    Icon(
+                        imageVector = Icons.Filled.EmojiEvents,
+                        contentDescription = stringResource(Res.string.compose_nav_sports),
+                        modifier = Modifier.size(DesktopSidebarIconSize),
+                        tint = color,
+                    )
+                }
+                DesktopSidebarItem(
+                    selectedRailItem = selectedRailItem,
+                    rowHeight = rowHeight,
+                    id = "sidebar_on_demand",
+                    label = stringResource(Res.string.compose_nav_on_demand),
+                    selected = selectedTab == AppScreenTab.OnDemand,
+                    expanded = sidebarExpanded,
+                    onClick = { selectTab(AppScreenTab.OnDemand) },
+                ) { color ->
+                    Icon(
+                        imageVector = Icons.Filled.VideoLibrary,
+                        contentDescription = stringResource(Res.string.compose_nav_on_demand),
+                        modifier = Modifier.size(DesktopSidebarIconSize),
+                        tint = color,
+                    )
+                }
+            }
+            Box(Modifier.align(Alignment.BottomCenter).padding(bottom = minOf(maxHeight * 0.04f, 32.dp))) {
+                DesktopSidebarItem(
+                    selectedRailItem = selectedRailItem,
+                    rowHeight = rowHeight,
                     id = "sidebar_settings",
                     label = stringResource(Res.string.compose_settings_page_root),
                     selected = selectedTab == AppScreenTab.Settings,
@@ -1049,6 +1109,8 @@ private fun DesktopSidebarProfileTrigger(
 
 @Composable
 private fun DesktopSidebarItem(
+    rowHeight: Dp,
+    selectedRailItem: FocusRequester,
     id: String,
     label: String,
     selected: Boolean,
@@ -1057,14 +1119,23 @@ private fun DesktopSidebarItem(
     icon: @Composable (Color) -> Unit,
 ) {
     val tokens = MaterialTheme.nuvio
-    val contentColor = if (selected) tokens.colors.textPrimary else tokens.colors.textMuted
-    val iconColor = if (selected) tokens.colors.onAccent else contentColor
+    var composeFocused by remember { mutableStateOf(false) }
+    val focused = composeFocused || com.nuvio.app.controller.isControllerNodeFocused(id)
+    val contentColor = when {
+        focused -> Color.Black
+        selected -> Color.White
+        else -> tokens.colors.textMuted
+    }
+    val iconColor = contentColor
 
     Surface(
         onClick = onClick,
         modifier = Modifier
             .fillMaxWidth()
-            .height(DesktopSidebarItemHeight)
+            .height(rowHeight)
+            .then(if (selected) Modifier.focusRequester(selectedRailItem) else Modifier)
+            .onFocusChanged { composeFocused = it.hasFocus }
+            .padding(horizontal = 6.dp, vertical = 4.dp)
             .controllerFocusable(
                 id = id,
                 zone = ControllerFocusZone.Navigation,
@@ -1072,22 +1143,26 @@ private fun DesktopSidebarItem(
                 shape = RoundedCornerShape(16.dp),
                 cornerRadius = 16.dp,
                 scaleOnFocus = 1.03f,
+                hideFocusRing = true,
                 selectLabel = label,
                 onSelect = onClick,
-            )
-            .padding(horizontal = 6.dp, vertical = 4.dp),
-        color = Color.Transparent,
-        shape = RoundedCornerShape(16.dp),
+            ),
+        color = when {
+            focused -> Color.White
+            selected && expanded -> Color.White.copy(alpha = 0.17f)
+            else -> Color.Transparent
+        },
+        shape = RoundedCornerShape(50),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(start = 9.dp),
+                .padding(start = (DesktopSidebarCollapsedWidth - DesktopSidebarIconSlotSize) / 2 - 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Surface(
                 modifier = Modifier.size(DesktopSidebarIconSlotSize),
-                color = if (selected) tokens.colors.accent else Color.Transparent,
+                color = Color.Transparent,
                 shape = RoundedCornerShape(14.dp),
             ) {
                 Box(

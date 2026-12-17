@@ -71,17 +71,12 @@ internal fun LibrarySavedControls(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        val filterRowScrollState = rememberScrollState()
-        Row(
-            modifier = Modifier
-                .nuvioDesktopDragScroll(filterRowScrollState)
-                .horizontalScroll(filterRowScrollState),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        LibraryFilterRow {
             if (layoutMode == LibraryLayoutMode.VERTICAL && sourceMode.isRemoteTrackingSource) {
                 val selectedSection = verticalProjection.availableSections
                     .firstOrNull { section -> section.type == verticalProjection.selectedSectionKey }
                 NuvioDropdownChip(
+                    fillWidth = true,
                     title = stringResource(Res.string.library_filter_list),
                     label = selectedSection?.let { section -> localizedLibrarySectionTitle(section.type, section.displayTitle) }.orEmpty(),
                     selectedKey = verticalProjection.selectedSectionKey,
@@ -106,6 +101,7 @@ internal fun LibrarySavedControls(
                     )
                 }
                 NuvioDropdownChip(
+                    fillWidth = true,
                     title = stringResource(Res.string.library_filter_type),
                     label = verticalProjection.selectedType
                         ?.let(::localizedMediaTypeLabel)
@@ -118,6 +114,7 @@ internal fun LibrarySavedControls(
             }
 
             NuvioDropdownChip(
+                fillWidth = true,
                 title = stringResource(Res.string.library_filter_sort),
                 label = librarySortOptionLabel(sortOption),
                 selectedKey = sortOption.name,

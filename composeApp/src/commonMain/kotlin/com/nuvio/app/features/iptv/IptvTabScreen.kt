@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
@@ -78,6 +79,9 @@ internal fun IptvTabScreen(
     topChromePadding: Dp? = null,
     onPlay: (PlayerLaunch) -> Unit,
     startInVod: Boolean = false,
+    guideActive: Boolean = false,
+    onOpenCatalog: ((com.nuvio.app.features.home.MetaPreview) -> Unit)? = null,
+    onDownloads: () -> Unit = {},
 ) {
     val state by IptvRepository.uiState.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { IptvRepository.ensureLoaded() }
@@ -85,6 +89,7 @@ internal fun IptvTabScreen(
     var mode by remember(startInVod) {
         mutableStateOf(if (startInVod) IptvMode.MOVIES else IptvMode.LIVE)
     }
+    var grid by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
     var guideOpen by remember { mutableStateOf(false) }
     var guideGridOpen by remember { mutableStateOf(false) }
@@ -121,14 +126,35 @@ internal fun IptvTabScreen(
             channel.groupId !in state.hiddenGroups
     }
 
-    Box(modifier.fillMaxSize().background(MaterialTheme.nuvio.colors.background)) {
-        Column(
+    val liveGuide = mode == IptvMode.LIVE && state.channels.isNotEmpty()
+    var showNotice by remember(state.status, state.error, liveGuide) { mutableStateOf(true) }
+    LaunchedEffect(state.status, state.error, liveGuide) {
+        if (liveGuide || startInVod) {
+            delay(7000)
+            showNotice = false
+        }
+    }
+    val backdrop = if (liveGuide) Modifier.background(
+        Brush.horizontalGradient(listOf(Color(0xFF222222), Color(0xFF484848)))
+    ) else Modifier.background(MaterialTheme.nuvio.colors.background)
+    val browser = startInVod && !grid
+    com.nuvio.app.core.ui.PlatformBackHandler(enabled = grid && state.vodDetails == null && !settingsOpen) { grid = false }
+    Box(modifier.fillMaxSize().then(backdrop)) {
+        if (browser) {
+            TvVodBrowser(
+                state, if (mode == IptvMode.MOVIES) IptvVodKind.MOVIE else IptvVodKind.SERIES,
+                onKind = { mode = if (it == IptvVodKind.MOVIE) IptvMode.MOVIES else IptvMode.SERIES },
+                onDownloads = onDownloads, onSettings = { settingsOpen = true }, onGrid = { grid = true },
+            )
+        } else Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = topChromePadding ?: 24.dp)
-                .padding(horizontal = 24.dp, vertical = 12.dp),
+                .padding(top = topChromePadding ?: 4.dp)
+                .padding(start = if (liveGuide) 56.dp else 24.dp, end = if (liveGuide) 36.dp else 24.dp,
+                    top = if (liveGuide) 24.dp else 12.dp, bottom = 12.dp),
         ) {
-            IptvHeader(
+            if (mode != IptvMode.LIVE || state.channels.isEmpty()) IptvHeader(
+                onShelves = { grid = false }, onDownloads = onDownloads,
                 mode = mode,
                 hasMovies = hasMovies,
                 hasSeries = hasSeries,
@@ -139,7 +165,7 @@ internal fun IptvTabScreen(
                 onSettings = { settingsOpen = true },
                 onGuideGrid = { guideGridOpen = true },
             )
-            if (!state.status.isNullOrBlank() || !state.error.isNullOrBlank()) {
+            if (!liveGuide && (!state.status.isNullOrBlank() || !state.error.isNullOrBlank())) {
                 Spacer(Modifier.height(10.dp))
                 IptvMessageBar(
                     status = state.status,
@@ -147,7 +173,7 @@ internal fun IptvTabScreen(
                     onDismiss = IptvRepository::clearError,
                 )
             }
-            Spacer(Modifier.height(14.dp))
+            if (mode != IptvMode.LIVE) Spacer(Modifier.height(8.dp))
             if (state.playlists.isEmpty() && state.vodstackSources.isEmpty() && state.vodItems.isEmpty()) {
                 IptvEmptyState(onSettings = { settingsOpen = true })
             } else {
@@ -156,6 +182,8 @@ internal fun IptvTabScreen(
                         state = state,
                         nowMs = nowMs,
                         onPlay = onPlay,
+                        onGuideGrid = { guideGridOpen = true },
+                        previewAvailable = guideActive && !settingsOpen && !guideGridOpen && !guideOpen && state.vodDetails == null,
                         onSettings = { settingsOpen = true },
                     )
                     IptvMode.MOVIES -> VodPane(
@@ -174,6 +202,14 @@ internal fun IptvTabScreen(
             }
         }
 
+        if ((liveGuide || browser) && showNotice && (!state.status.isNullOrBlank() || !state.error.isNullOrBlank())) {
+            Box(Modifier.align(Alignment.BottomCenter).padding(24.dp).background(Color(0xFF191919), RoundedCornerShape(14.dp))) {
+                IptvMessageBar(state.status, state.error) {
+                    showNotice = false
+                    IptvRepository.clearError()
+                }
+            }
+        }
         if (settingsOpen) {
             IptvSettingsOverlay(
                 state = state,
@@ -195,11 +231,13 @@ internal fun IptvTabScreen(
                 onClose = { guideOpen = false },
             )
         }
-        state.vodDetails?.let { details ->
+        if (com.nuvio.app.core.ui.LocalScreenActive.current) state.vodDetails?.let { details ->
+            com.nuvio.app.core.ui.PlatformBackHandler(enabled = !settingsOpen, onBack = IptvRepository::closeVodDetails)
             VodDetailsOverlay(
                 details = details,
                 loading = state.loadingVodDetails,
                 onClose = IptvRepository::closeVodDetails,
+                onOpenCatalog = onOpenCatalog,
                 onPlay = onPlay,
             )
         }
@@ -210,6 +248,8 @@ internal fun IptvTabScreen(
 
 @Composable
 private fun IptvHeader(
+    onShelves: () -> Unit,
+    onDownloads: () -> Unit,
     mode: IptvMode,
     hasMovies: Boolean,
     hasSeries: Boolean,
@@ -222,49 +262,15 @@ private fun IptvHeader(
 ) {
     val tokens = MaterialTheme.nuvio
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(
-            imageVector = if (onDemand) Icons.Rounded.Movie else Icons.Filled.LiveTv,
-            contentDescription = null,
-            tint = tokens.colors.accent,
-            modifier = Modifier.width(30.dp).height(30.dp),
-        )
-        Spacer(Modifier.width(12.dp))
-        Column {
-            Text(
-                text = if (onDemand) "On Demand" else "Live TV",
-                style = MaterialTheme.typography.titleLarge,
-                color = tokens.colors.textPrimary,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-                text = if (onDemand) {
-                    "Movies and series from VODStack and your IPTV providers"
-                } else {
-                    "Xtream and M3U sources, guide, movies and series"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = tokens.colors.textMuted,
-            )
+        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically) {
+            if (onDemand) IptvModeButton("Back to shelves", false, onShelves)
+            if (!onDemand) IptvModeButton("Live TV", mode == IptvMode.LIVE) { onModeChange(IptvMode.LIVE) }
+            if (onDemand || hasMovies) IptvModeButton("Movies", mode == IptvMode.MOVIES) { onModeChange(IptvMode.MOVIES) }
+            if (onDemand || hasSeries) IptvModeButton("Series", mode == IptvMode.SERIES) { onModeChange(IptvMode.SERIES) }
+            if (onDemand) IptvModeButton("Downloads", false, onDownloads)
         }
-        Spacer(Modifier.weight(1f))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (!onDemand) {
-                IptvModeButton("Live TV", selected = mode == IptvMode.LIVE) {
-                    onModeChange(IptvMode.LIVE)
-                }
-            }
-            if (onDemand || hasMovies) {
-                IptvModeButton("Movies", selected = mode == IptvMode.MOVIES) {
-                    onModeChange(IptvMode.MOVIES)
-                }
-            }
-            if (onDemand || hasSeries) {
-                IptvModeButton("Series", selected = mode == IptvMode.SERIES) {
-                    onModeChange(IptvMode.SERIES)
-                }
-            }
-        }
-        Spacer(Modifier.width(12.dp))
         if (!onDemand) {
             IconButton(onClick = onGuideGrid) {
                 Icon(Icons.Filled.DateRange, contentDescription = "Guide grid", tint = tokens.colors.textMuted)
@@ -559,6 +565,7 @@ private fun ChannelsPane(
         state.hiddenChannels,
         state.hiddenGroups,
         state.selectedGroupId,
+        state.selectedGroupPlaylistId,
         state.selectedPlaylistId,
     ) {
         state.channelsIn(state.selectedGroupId, state.selectedPlaylistId)
@@ -949,6 +956,7 @@ private fun GuideGridOverlay(
         state.hiddenChannels,
         state.hiddenGroups,
         state.selectedGroupId,
+        state.selectedGroupPlaylistId,
         state.selectedPlaylistId,
     ) {
         state.channelsIn(state.selectedGroupId, state.selectedPlaylistId).take(80)

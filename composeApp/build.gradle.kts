@@ -27,7 +27,6 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.Properties
-import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 
 abstract class GenerateRuntimeConfigsTask : DefaultTask() {
@@ -893,6 +892,9 @@ val buildWindowsPlayerBridge = tasks.register<Exec>("buildWindowsPlayerBridge") 
     notCompatibleWithConfigurationCache("Builds a host-local player bridge against WebView2 and libmpv for Windows.")
     enabled = isWindowsHost
     inputs.file(windowsPlayerBridgeSource)
+    inputs.file(layout.projectDirectory.file(
+        "src/desktopMain/kotlin/com/nuvio/app/features/player/desktop/NativePlayerBridge.kt"
+    ))
     if (windowsWebView2IncludeDir.exists()) {
         inputs.dir(windowsWebView2IncludeDir)
     }
@@ -902,7 +904,6 @@ val buildWindowsPlayerBridge = tasks.register<Exec>("buildWindowsPlayerBridge") 
     outputs.file(windowsPlayerBridgeOutput)
     outputs.file(windowsPlayerBridgeImportLib)
     outputs.file(windowsPlayerBridgePdb)
-    onlyIf { !windowsPlayerBridgeOutput.get().asFile.exists() }
     commandLine(windowsPlayerBridgeCommand)
 }
 
@@ -1241,8 +1242,6 @@ kotlin {
                 // libass - atlas-based subtitle rendering (from NuvioMedia/nuvio-libass)
                 implementation(files("libs/nuvio-libass-release.aar"))
                 implementation(libs.ktor.client.okhttp)
-                // Barcode on the device-link sign-in page.
-                implementation("com.google.zxing:core:3.5.3")
                 implementation(libs.sentry.android)
                 implementation(libs.androidx.media3.exoplayer.hls)
                 implementation(libs.androidx.media3.exoplayer.dash)
@@ -1285,13 +1284,13 @@ kotlin {
                 }
                 implementation(libs.kotlinx.coroutines.swing)
                 implementation(libs.ktor.client.cio)
-                // Barcode on the device-link sign-in page.
-                implementation("com.google.zxing:core:3.5.3")
                 implementation("com.squareup.okhttp3:okhttp:4.12.0")
                 implementation(libs.quickjs.kt)
                 implementation(libs.ksoup)
                 implementation(libs.sentry.jvm)
                 implementation(libs.jna)
+                implementation(libs.dbus.java.core)
+                implementation(libs.dbus.java.transport.native.unixsocket)
                 implementation(files("libs/nuvio-engine-jvm-0.1.7.jar"))
                 implementation(
                     files(downloadDesktopAudioSyncRuntime.map { task -> task.flatMap { it.outputFile } })
@@ -1313,7 +1312,6 @@ kotlin {
             }
         }
         commonMain.dependencies {
-            implementation(libs.ktor.client.encoding)
             implementation("io.coil-kt.coil3:coil-compose:${libs.versions.coil.get()}") {
                 exclude(group = "org.jetbrains.skiko", module = "skiko")
             }
@@ -1407,9 +1405,9 @@ compose.desktop {
 
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb, TargetFormat.Rpm, TargetFormat.AppImage)
-            packageName = "RoosterTV"
+            packageName = if (isWindowsHost) "RoosterTV" else "Nuvio"
             packageVersion = desktopReleasePackageVersion
-            vendor = "Rooster TV"
+            vendor = if (isWindowsHost) "Rooster TV" else "Nuvio Media"
             if (isMacHost) {
                 appResourcesRootDir.set(macosPlayerAppResourcesRoot)
             }
@@ -1420,21 +1418,22 @@ compose.desktop {
                 "jdk.accessibility",
                 "jdk.httpserver",
                 "jdk.management",
+                "jdk.net",
+                "jdk.security.auth",
                 "jdk.unsupported",
             )
             macOS {
-                bundleID = "cc.nolanslab.roostertv.desktop"
-                iconFile.set(project.file("src/desktopMain/resources/icons/rooster-app-icon-transparent.icns"))
+                bundleID = "com.nuvio.media.desktop"
+                iconFile.set(project.file("src/desktopMain/resources/icons/nuvio-app-icon-transparent.icns"))
                 infoPlist {
                     extraKeysRawXml = """
                         <key>CFBundleURLTypes</key>
                         <array>
                             <dict>
                                 <key>CFBundleURLName</key>
-                                <string>cc.nolanslab.roostertv.desktop</string>
+                                <string>com.nuvio.media.desktop</string>
                                 <key>CFBundleURLSchemes</key>
                                 <array>
-                                    <string>roostertv</string>
                                     <string>nuvio</string>
                                     <string>stremio</string>
                                 </array>
@@ -1468,11 +1467,11 @@ compose.desktop {
                 menuGroup = "Rooster TV"
             }
             linux {
-                iconFile.set(project.file("src/desktopMain/resources/icons/rooster-app-icon-transparent.png"))
-                debMaintainer = "support@nolanslab.cc"
+                iconFile.set(project.file("src/desktopMain/resources/icons/nuvio-app-icon-transparent.png"))
+                debMaintainer = "contact@nuvio.tv"
                 appRelease = "1"
                 shortcut = true
-                menuGroup = "Rooster TV"
+                menuGroup = "Nuvio"
                 appCategory = "AudioVideo"
             }
         }
@@ -1490,7 +1489,7 @@ tasks.withType<AbstractJPackageTask>()
     }
 
 val prepareLinuxJpackageResources = tasks.register<Sync>("prepareLinuxJpackageResources") {
-    from("src/desktopMain/resources/icons/rooster-app-icon-transparent.png")
+    from("src/desktopMain/resources/icons/nuvio-app-icon-transparent.png")
     rename { "Nuvio.png" }
     into(layout.buildDirectory.dir("generated/linux-jpackage-resources"))
 }
@@ -1508,8 +1507,8 @@ fun renameMacosDmgOutput(release: Boolean) {
 
     val distributionName = if (release) "main-release" else "main"
     val outputDir = layout.buildDirectory.dir("compose/binaries/$distributionName/dmg").get().asFile
-    val finalDmg = outputDir.resolve("RoosterTV-macOS-$macosDmgArchName-$desktopReleaseVersionName.dmg")
-    val defaultDmg = outputDir.resolve("RoosterTV-$desktopReleasePackageVersion.dmg")
+    val finalDmg = outputDir.resolve("Nuvio-macOS-$macosDmgArchName-$desktopReleaseVersionName.dmg")
+    val defaultDmg = outputDir.resolve("Nuvio-$desktopReleasePackageVersion.dmg")
     val sourceDmg = defaultDmg.takeIf { it.exists() }
         ?: finalDmg.takeIf { it.exists() }
         ?: error("Expected macOS DMG output in ${outputDir.absolutePath}")
@@ -1553,34 +1552,10 @@ fun publishWindowsMsiOutput(release: Boolean) {
 
     if (sourceMsi.canonicalFile != finalMsi.canonicalFile) {
         sourceMsi.copyTo(finalMsi, overwrite = true)
-        enableWindowsMsiRepair(sourceMsi)
     }
-    enableWindowsMsiRepair(finalMsi)
 
     logger.lifecycle("Windows MSI artifact: ${finalMsi.absolutePath}")
     publishWindowsMsiArtifact(finalMsi)
-}
-
-fun enableWindowsMsiRepair(msi: File) {
-    if (!isWindowsHost) return
-    val script = rootProject.file("scripts/windows/enable-msi-repair.ps1")
-    check(script.isFile) { "Missing MSI repair script: ${script.absolutePath}" }
-    val process = ProcessBuilder(
-        "powershell",
-        "-NoProfile",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-File",
-        script.absolutePath,
-        "-MsiPath",
-        msi.absolutePath,
-    ).redirectErrorStream(true).start()
-    val output = process.inputStream.bufferedReader().use { it.readText() }
-    if (!process.waitFor(60, TimeUnit.SECONDS)) {
-        process.destroyForcibly()
-        error("MSI repair patch timed out: $output")
-    }
-    check(process.exitValue() == 0) { "MSI repair patch failed: $output" }
 }
 
 fun publishWindowsMsiArtifact(msi: File) {
@@ -1728,7 +1703,7 @@ if (isLinuxHost) {
             ?: System.getenv("APPIMAGE_WEBSITE_URL")?.takeIf { it.isNotBlank() }
 
         val distributionName = if (release) "main-release" else "main"
-        val appImageName = "RoosterTV-Linux-$linuxAppImageArch-$desktopReleaseVersionName.AppImage"
+        val appImageName = "Nuvio-Linux-$linuxAppImageArch-$desktopReleaseVersionName.AppImage"
         val outputAppImage = layout.buildDirectory
             .dir("compose/binaries/$distributionName/app")
             .get()
@@ -1837,8 +1812,8 @@ if (isMacHost) {
         dependsOn("packageReleaseDmg")
         dmgDir.set(layout.buildDirectory.dir("compose/binaries/main-release/dmg"))
         artifactDir.set(layout.buildDirectory.dir("compose/release-dmgs"))
-        finalDmgName.set("RoosterTV-macOS-$macosDmgArchName-$desktopReleaseVersionName.dmg")
-        defaultDmgName.set("RoosterTV-$desktopReleasePackageVersion.dmg")
+        finalDmgName.set("Nuvio-macOS-$macosDmgArchName-$desktopReleaseVersionName.dmg")
+        defaultDmgName.set("Nuvio-$desktopReleasePackageVersion.dmg")
         keychainProfile.set(macosNotaryKeychainProfile.orEmpty())
         keychainPath.set(macosNotaryKeychainPath.orEmpty())
         signingIdentity.set(macosSigningIdentity.orEmpty())

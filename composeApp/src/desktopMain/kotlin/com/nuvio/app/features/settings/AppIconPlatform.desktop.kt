@@ -52,7 +52,7 @@ internal actual object AppIconPlatform {
                 ProcessBuilder(launcher.toString()).start()
                 exitProcess(0)
             }
-        }, "Rooster TV Windows app restart").apply {
+        }, "Nuvio Windows app restart").apply {
             isDaemon = false
             start()
         }

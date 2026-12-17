@@ -66,6 +66,7 @@ import com.nuvio.app.core.deeplink.AppDeepLinkRepository
 import com.nuvio.app.core.format.formatReleaseDateForDisplay
 import com.nuvio.app.core.network.NetworkCondition
 import com.nuvio.app.core.network.NetworkStatusRepository
+import com.nuvio.app.core.poster.playbackBackground
 import com.nuvio.app.core.sync.AppForegroundMonitor
 import com.nuvio.app.core.sync.AppVisibility
 import com.nuvio.app.core.sync.ProfileSettingsSync
@@ -144,6 +145,11 @@ import com.nuvio.app.features.player.externalPlaybackSession
 import com.nuvio.app.features.player.infusePlaybackCallbacks
 import com.nuvio.app.features.player.recordExternalPlaybackProgress
 import com.nuvio.app.features.player.ExternalPlayerPlatform
+import com.nuvio.app.features.iptv.IptvRepository
+import com.nuvio.app.features.iptv.catalogResume
+import com.nuvio.app.features.iptv.providerItem
+import com.nuvio.app.features.iptv.providerProgress
+import com.nuvio.app.features.iptv.resumeProvider
 import com.nuvio.app.features.player.PlayerLaunch
 import com.nuvio.app.features.player.PlayerLaunchStore
 import com.nuvio.app.features.player.PlayerSettingsRepository
@@ -380,6 +386,7 @@ internal fun MainAppContent(
     val continueWatchingSettingsTitle = stringResource(Res.string.compose_settings_page_continue_watching)
     val debridSettingsTitle = stringResource(Res.string.compose_settings_page_debrid)
     val downloadsTitle = stringResource(Res.string.compose_settings_root_downloads_title)
+    val calendarTitle = stringResource(Res.string.calendar_title)
     val addonsSettingsTitle = stringResource(Res.string.compose_settings_page_addons)
     val pluginsSettingsTitle = stringResource(Res.string.compose_settings_page_plugins)
     val accountSettingsTitle = stringResource(Res.string.compose_settings_page_account)
@@ -1217,8 +1224,60 @@ internal fun MainAppContent(
             )
         }
 
+        val launchTvPlayback: (PlayerLaunch) -> Unit = { launch ->
+            if (externalPlayerSupported && playerSettingsUiState.externalPlayerEnabled) {
+                coroutineScope.launch { openExternalPlayback(launch) }
+            } else {
+                val launchId = PlayerLaunchStore.put(launch)
+                navController.navigate(PlayerRoute(launchId = launchId, title = launch.title))
+            }
+        }
+
+        fun playResume(item: ContinueWatchingItem, manualSelection: Boolean, startFromBeginning: Boolean) {
+            launchPlaybackWithDownloadPreference(
+                type = item.parentMetaType,
+                videoId = item.videoId,
+                parentMetaId = item.parentMetaId,
+                parentMetaType = item.parentMetaType,
+                title = item.title,
+                logo = item.logo,
+                poster = item.poster,
+                background = item.playbackBackground(),
+                seasonNumber = item.seasonNumber,
+                episodeNumber = item.episodeNumber,
+                episodeTitle = item.episodeTitle,
+                episodeThumbnail = item.episodeThumbnail,
+                pauseDescription = item.pauseDescription,
+                resumePositionMs = item.resumePositionMs,
+                resumeProgressFraction = item.resumeProgressFraction,
+                manualSelection = manualSelection,
+                startFromBeginning = startFromBeginning,
+            )
+        }
+
+        val resumeScope = key(selectedTab, currentRoute, activePlaybackProfileId) { rememberCoroutineScope() }
+        var providerRequest by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
+        fun openResumeDetails(item: ContinueWatchingItem) {
+            if (!item.providerProgress) {
+                navController.navigate(DetailRoute(type = item.parentMetaType, id = item.parentMetaId, title = item.title))
+                return
+            }
+            providerRequest?.cancel()
+            providerRequest = resumeScope.launch {
+                val title = withContext(Dispatchers.Default) { item.providerItem() }
+                if (ProfileRepository.activeProfileId != activePlaybackProfileId) return@launch
+                if (title == null) {
+                    NuvioToastController.show("This title is missing from your enabled playlists.")
+                } else {
+                    activateTab(AppScreenTab.OnDemand)
+                    IptvRepository.openVodDetails(title)
+                }
+            }
+        }
+
         fun canPlayContinueWatching(item: ContinueWatchingItem): Boolean =
-            item.isCloudLibraryContinueWatchingItem() || playbackAvailability.canPlay(
+            item.providerProgress || item.isCloudLibraryContinueWatchingItem() || playbackAvailability.canPlay(
                 type = item.parentMetaType,
                 videoId = item.videoId,
                 parentMetaId = item.parentMetaId,
@@ -1227,12 +1286,40 @@ internal fun MainAppContent(
             )
 
         fun canSelectContinueWatchingStreams(item: ContinueWatchingItem): Boolean =
-            !item.isCloudLibraryContinueWatchingItem() &&
+            item.providerProgress || !item.isCloudLibraryContinueWatchingItem() &&
                 playbackAvailability.canStream(item.parentMetaType, item.videoId)
 
         val openContinueWatching: (ContinueWatchingItem, Boolean, Boolean) -> Unit = { item, manualSelection, startFromBeginning ->
             resumePromptItem = null
-            if (item.isCloudLibraryContinueWatchingItem()) {
+            providerRequest?.cancel()
+            if (item.providerProgress) {
+                providerRequest = resumeScope.launch {
+                    try {
+                        val direct = if (manualSelection) null else withContext(Dispatchers.Default) {
+                            try {
+                                item.resumeProvider(startFromBeginning)
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                null // A missing provider should still offer matching catalog sources.
+                            }
+                        }
+                        if (activePlaybackProfileId != ProfileRepository.activeProfileId) return@launch
+                        if (direct != null) {
+                            launchTvPlayback(direct)
+                        } else {
+                            val catalog = withContext(Dispatchers.Default) { item.catalogResume() }
+                            if (activePlaybackProfileId != ProfileRepository.activeProfileId) return@launch
+                            if (catalog != null) playResume(catalog, true, startFromBeginning)
+                            else NuvioToastController.show("No matching source found for this title or episode.")
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        NuvioToastController.show("Could not reach the source. Try again or select another stream.")
+                    }
+                }
+            } else if (item.isCloudLibraryContinueWatchingItem()) {
                 coroutineScope.launch {
                     when (
                         val lookup = CloudLibraryRepository.findPlaybackTargetForProgressResult(
@@ -1273,25 +1360,7 @@ internal fun MainAppContent(
                     }
                 }
             } else {
-                launchPlaybackWithDownloadPreference(
-                    type = item.parentMetaType,
-                    videoId = item.videoId,
-                    parentMetaId = item.parentMetaId,
-                    parentMetaType = item.parentMetaType,
-                    title = item.title,
-                    logo = item.logo,
-                    poster = item.poster,
-                    background = item.background,
-                    seasonNumber = item.seasonNumber,
-                    episodeNumber = item.episodeNumber,
-                    episodeTitle = item.episodeTitle,
-                    episodeThumbnail = item.episodeThumbnail,
-                    pauseDescription = item.pauseDescription,
-                    resumePositionMs = item.resumePositionMs,
-                    resumeProgressFraction = item.resumeProgressFraction,
-                    manualSelection = manualSelection,
-                    startFromBeginning = startFromBeginning,
-                )
+                playResume(item, manualSelection, startFromBeginning)
             }
         }
 
@@ -1300,13 +1369,7 @@ internal fun MainAppContent(
                 !item.isCloudLibraryContinueWatchingItem() &&
                 continueWatchingPreferencesUiState.clickAction.opensDetails(item)
             ) {
-                navController.navigate(
-                    DetailRoute(
-                        type = item.parentMetaType,
-                        id = item.parentMetaId,
-                        title = item.title,
-                    ),
-                )
+                openResumeDetails(item)
             } else {
                 openContinueWatching(item, false, false)
             }
@@ -1594,19 +1657,13 @@ internal fun MainAppContent(
                                         activateTab(AppScreenTab.Settings)
                                     }
                                 },
-                                onLiveTvPlay = { launch ->
-                                    if (externalPlayerSupported && playerSettingsUiState.externalPlayerEnabled) {
-                                        coroutineScope.launch { openExternalPlayback(launch) }
-                                    } else {
-                                        val launchId = PlayerLaunchStore.put(launch)
-                                        navController.navigate(PlayerRoute(launchId = launchId, title = launch.title))
-                                    }
-                                },
-                                onOpenLiveTvTab = { activateTab(AppScreenTab.LiveTv) },
-                                onOpenSportsTab = { activateTab(AppScreenTab.Sports) },
                                 onDownloadsClick = { navController.navigate(DownloadsRoute(downloadsTitle)) },
+                                onCalendarClick = { navController.navigate(CalendarRoute(calendarTitle)) },
                                 onContinueWatchingClick = onContinueWatchingClick,
                                 onContinueWatchingLongPress = onContinueWatchingLongPress,
+                                onLiveTvPlay = launchTvPlayback,
+                                onOpenLiveTvTab = { activateTab(AppScreenTab.LiveTv) },
+                                onOpenSportsTab = { activateTab(AppScreenTab.Sports) },
                                 onSwitchProfile = onSwitchProfile,
                                 onSettingsPageClick = if (useNativeNavigation && !isTabletLayout) {
                                     { pageName, title ->
@@ -1829,6 +1886,9 @@ internal fun MainAppContent(
                         useNativeNavigation = useNativeNavigation,
                         onOpenDownload = ::openDownloadedItem,
                     )
+                }
+                entry<CalendarRoute> { route ->
+                    CalendarDestination(route = route, navController = navController)
                 }
                 entry<DownloadShowRoute> { route ->
                     DownloadShowDestination(
@@ -2087,7 +2147,7 @@ internal fun MainAppContent(
             selectedContinueWatchingForActions?.let { item ->
                 selectedContinueWatchingZoomAnchor?.let { anchor ->
                     key(item.videoId, anchor) {
-                        val showManualPlayOption = streamAutoPlayEnabled && canSelectContinueWatchingStreams(item)
+                        val showManualPlayOption = (streamAutoPlayEnabled || item.providerProgress) && canSelectContinueWatchingStreams(item)
                         val showDetailsOption = !item.isCloudLibraryContinueWatchingItem()
                         NuvioPosterZoomActionOverlay(
                             imageUrl = cloudLibraryDisplayArtworkUrl(anchor.imageUrl ?: item.poster ?: item.imageUrl),
@@ -2107,13 +2167,7 @@ internal fun MainAppContent(
                                             icon = Icons.Default.Info,
                                             label = stringResource(Res.string.cw_action_go_to_details),
                                             onSelected = {
-                                                navController.navigate(
-                                                    DetailRoute(
-                                                        type = item.parentMetaType,
-                                                        id = item.parentMetaId,
-                                                        title = item.title,
-                                                    ),
-                                                )
+                                                openResumeDetails(item)
                                             },
                                         ),
                                     )
@@ -2166,19 +2220,13 @@ internal fun MainAppContent(
 
             NuvioContinueWatchingActionSheet(
                 item = selectedContinueWatchingForActions.takeIf { selectedContinueWatchingZoomAnchor == null },
-                showManualPlayOption = streamAutoPlayEnabled &&
+                showManualPlayOption = (streamAutoPlayEnabled || selectedContinueWatchingForActions?.providerProgress == true) &&
                     selectedContinueWatchingForActions?.let(::canSelectContinueWatchingStreams) == true,
                 showDetailsOption = selectedContinueWatchingForActions?.isCloudLibraryContinueWatchingItem() != true,
                 onDismiss = { selectedContinueWatchingForActions = null },
                 onOpenDetails = {
                     selectedContinueWatchingForActions?.let { item ->
-                        navController.navigate(
-                            DetailRoute(
-                                type = item.parentMetaType,
-                                id = item.parentMetaId,
-                                title = item.title,
-                            ),
-                        )
+                        openResumeDetails(item)
                     }
                 },
                 onStartFromBeginning = selectedContinueWatchingForActions

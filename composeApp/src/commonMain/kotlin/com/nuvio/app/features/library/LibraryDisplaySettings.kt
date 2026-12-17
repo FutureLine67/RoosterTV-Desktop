@@ -88,7 +88,10 @@ object LibraryDisplaySettingsRepository {
 
     private fun loadFromDisk() {
         hasLoaded = true
-        _uiState.value = decodeLibraryDisplaySettings(LibraryDisplaySettingsStorage.loadPayload())
+        val payload = LibraryDisplaySettingsStorage.loadPayload()
+        _uiState.value = if (com.nuvio.app.isDesktop && payload.isNullOrBlank()) {
+            LibraryDisplaySettingsUiState(layoutMode = LibraryLayoutMode.VERTICAL)
+        } else decodeLibraryDisplaySettings(payload)
     }
 
     private fun persist() {

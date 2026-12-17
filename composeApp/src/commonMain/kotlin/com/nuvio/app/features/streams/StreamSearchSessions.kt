@@ -52,6 +52,7 @@ internal class StreamSearchTargets(
     val usenetSource: UsenetStreamSource? = null,
     /** The debrid account streams are checked with, as the checked streams are kept with the search. */
     val debridConfiguration: String = LocalDebridAvailabilityService.cacheCheckConfiguration(),
+    val catalogRevision: String = "",
 ) {
     val totalTasks: Int
         get() = streamAddons.size + serverSources.size + pluginProviderGroups.sumOf { it.scrapers.size } +
@@ -66,6 +67,7 @@ internal class StreamSearchTargets(
             pluginProviderGroups.forEach { group ->
                 add("plugin:${group.addonId}:${group.scrapers.joinToString(",") { it.id }}")
             }
+            add("catalog:$catalogRevision")
             add("debrid:$debridConfiguration")
         }.joinToString("|")
 }

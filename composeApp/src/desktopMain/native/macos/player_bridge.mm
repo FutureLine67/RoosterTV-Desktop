@@ -119,17 +119,26 @@ static constexpr double kMaxVolumePercent = 200.0;
 
 @end
 
+static jstring javaStringFromNSString(JNIEnv *env, NSString *value) {
+    NSUInteger length = value.length;
+    std::vector<unichar> characters(length);
+    [value getCharacters:characters.data() range:NSMakeRange(0, length)];
+    return env->NewString(reinterpret_cast<const jchar *>(characters.data()), (jsize)length);
+}
+
 @interface MpvWebPlayer : NSObject
 - (instancetype)initWithHostView:(NSView *)hostView
                        sourceUrl:(NSString *)sourceUrl
                     headerLines:(NSArray<NSString *> *)headerLines
+                     lavfOptions:(NSString *)lavfOptions
                    playWhenReady:(BOOL)playWhenReady
                 initialPositionMs:(long long)initialPositionMs
                       controlsUrl:(NSString *)controlsUrl
                    decoderPriority:(int)decoderPriority
                            javaVm:(JavaVM *)javaVm
                         eventSink:(jobject)eventSink
-                      eventMethod:(jmethodID)eventMethod;
+                      eventMethod:(jmethodID)eventMethod
+                        logMethod:(jmethodID)logMethod;
 - (void)shutdown;
 - (void)updateControlsJson:(NSString *)controlsJson;
 - (void)requestFocus;
@@ -1106,6 +1115,7 @@ static void setMpvOptionString(mpv_handle *mpv, const char *name, const char *va
     NSPoint _windowTrackingStartMouse;
     NSRect _windowTrackingStartFrame;
     BOOL _remoteCommandsActive;
+    BOOL _audioErrorSeen;
     NSString *_lastNowPlayingTitle;
     BOOL _lastNowPlayingPaused;
     double _lastNowPlayingDuration;
@@ -1121,6 +1131,7 @@ static void setMpvOptionString(mpv_handle *mpv, const char *name, const char *va
     JavaVM *_javaVm;
     jobject _eventSink;
     jmethodID _eventMethod;
+    jmethodID _logMethod;
     NSString *_lastConfiguredHdrKey;
     NSString *_lastResizeRefreshKey;
     dispatch_queue_t _mpvEventQueue;
@@ -1173,13 +1184,15 @@ static void setMpvOptionString(mpv_handle *mpv, const char *name, const char *va
 - (instancetype)initWithHostView:(NSView *)hostView
                        sourceUrl:(NSString *)sourceUrl
                     headerLines:(NSArray<NSString *> *)headerLines
+                     lavfOptions:(NSString *)lavfOptions
                    playWhenReady:(BOOL)playWhenReady
                 initialPositionMs:(long long)initialPositionMs
                       controlsUrl:(NSString *)controlsUrl
                    decoderPriority:(int)decoderPriority
                            javaVm:(JavaVM *)javaVm
                         eventSink:(jobject)eventSink
-                      eventMethod:(jmethodID)eventMethod {
+                      eventMethod:(jmethodID)eventMethod
+                        logMethod:(jmethodID)logMethod {
     self = [super init];
     if (!self) {
         return nil;
@@ -1201,6 +1214,7 @@ static void setMpvOptionString(mpv_handle *mpv, const char *name, const char *va
     _javaVm = javaVm;
     _eventSink = eventSink;
     _eventMethod = eventMethod;
+    _logMethod = logMethod;
 
     _hostView = hostView;
     _hostView.wantsLayer = YES;
@@ -1275,6 +1289,7 @@ static void setMpvOptionString(mpv_handle *mpv, const char *name, const char *va
 
     [self startMpvWithSource:sourceUrl
                  headerLines:headerLines
+                 lavfOptions:lavfOptions
                 playWhenReady:playWhenReady
              initialPositionMs:initialPositionMs
               decoderPriority:decoderPriority];
@@ -1723,6 +1738,7 @@ static void setMpvOptionString(mpv_handle *mpv, const char *name, const char *va
 
 - (void)startMpvWithSource:(NSString *)sourceUrl
                headerLines:(NSArray<NSString *> *)headerLines
+               lavfOptions:(NSString *)lavfOptions
               playWhenReady:(BOOL)playWhenReady
            initialPositionMs:(long long)initialPositionMs
             decoderPriority:(int)decoderPriority {
@@ -1742,6 +1758,7 @@ static void setMpvOptionString(mpv_handle *mpv, const char *name, const char *va
     }
     _initialStartSeconds = initialPositionMs > 0 ? (double)initialPositionMs / 1000.0 : 0.0;
 
+    mpv_request_log_messages(_mpv, "info");
     setMpvOptionString(_mpv, "config", "no");
     setMpvOptionString(_mpv, "osc", "no");
     setMpvOptionString(_mpv, "input-default-bindings", "yes");
@@ -1752,6 +1769,7 @@ static void setMpvOptionString(mpv_handle *mpv, const char *name, const char *va
     setMpvOptionString(_mpv, "vo", "libmpv");
     setMpvOptionString(_mpv, "ao", "avfoundation,coreaudio,");
     setMpvOptionString(_mpv, "audio-channels", "auto");
+    setMpvOptionString(_mpv, "stop-playback-on-init-failure", "no");
     setMpvOptionString(_mpv, "hwdec", "auto");
     setMpvOptionString(_mpv, "gpu-hwdec-interop", "auto");
     if (decoderPriority == 0) {
@@ -1786,6 +1804,10 @@ static void setMpvOptionString(mpv_handle *mpv, const char *name, const char *va
         NSString *headers = [escaped componentsJoinedByString:@","];
         setMpvOptionString(_mpv, "http-header-fields", headers.UTF8String);
     }
+    // ClearKey keys for FFmpeg's DASH/MP4/HLS demuxers (see clearKeyLavfOptions). Never logged.
+    if (lavfOptions.length > 0) {
+        setMpvOptionString(_mpv, "demuxer-lavf-o", lavfOptions.UTF8String);
+    }
 
     int initResult = mpv_initialize(_mpv);
     if (initResult < 0) {
@@ -1800,6 +1822,7 @@ static void setMpvOptionString(mpv_handle *mpv, const char *name, const char *va
         @throw [NSException exceptionWithName:@"PlayerBridgeError" reason:reason userInfo:nil];
     }
 
+    _audioErrorSeen = NO;
     std::vector<const char *> command = {"loadfile", sourceUrl.UTF8String};
     std::string loadOptions;
     if (initialPositionMs > 0) {
@@ -2025,6 +2048,39 @@ static void setMpvOptionString(mpv_handle *mpv, const char *name, const char *va
     return env;
 }
 
+- (void)sendPlayerLog:(const char *)prefix level:(int)level text:(const char *)text {
+    if (!_eventSink || !_logMethod || !text) {
+        return;
+    }
+    NSString *prefixString = prefix ? [NSString stringWithUTF8String:prefix] : nil;
+    NSString *textString = [NSString stringWithUTF8String:text];
+    if (!textString) {
+        return;
+    }
+
+    BOOL didAttach = NO;
+    JNIEnv *env = [self jniEnvDidAttach:&didAttach];
+    if (!env) {
+        return;
+    }
+
+    jstring prefixText = javaStringFromNSString(env, prefixString ?: @"");
+    jstring messageText = javaStringFromNSString(env, textString);
+    env->CallVoidMethod(_eventSink, _logMethod, prefixText, (jint)level, messageText);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+    }
+    if (prefixText) {
+        env->DeleteLocalRef(prefixText);
+    }
+    if (messageText) {
+        env->DeleteLocalRef(messageText);
+    }
+    if (didAttach) {
+        _javaVm->DetachCurrentThread();
+    }
+}
+
 - (void)sendPlayerEvent:(NSString *)type value:(double)value {
     if (!_eventSink || !_eventMethod) {
         return;
@@ -2132,6 +2188,7 @@ static void setMpvOptionString(mpv_handle *mpv, const char *name, const char *va
         _eventSink = nullptr;
     }
     _eventMethod = nullptr;
+    _logMethod = nullptr;
     _javaVm = nullptr;
 }
 
@@ -2217,10 +2274,26 @@ static void nuvioMpvWakeup(void *ctx) {
         mpv_event *event = mpv_wait_event(mpv, 0);
         if (!event || event->event_id == MPV_EVENT_NONE) break;
         switch (event->event_id) {
+            case MPV_EVENT_LOG_MESSAGE: {
+                const auto *message = static_cast<const mpv_event_log_message *>(event->data);
+                if (message) {
+                    if (message->log_level <= MPV_LOG_LEVEL_ERROR) {
+                        NSString *prefix = message->prefix ? [NSString stringWithUTF8String:message->prefix] : @"";
+                        NSString *text = message->text ? [NSString stringWithUTF8String:message->text] : @"";
+                        NSString *lowerText = text.lowercaseString;
+                        if ([prefix hasPrefix:@"ad"] || [prefix hasPrefix:@"ao"] ||
+                            [lowerText containsString:@"audio decoder"] || [lowerText containsString:@"audio output"]) {
+                            _audioErrorSeen = YES;
+                        }
+                    }
+                    [self sendPlayerLog:message->prefix level:message->log_level text:message->text];
+                }
+                break;
+            }
             case MPV_EVENT_END_FILE: {
                 const auto *end = static_cast<const mpv_event_end_file *>(event->data);
                 if (end && end->reason == MPV_END_FILE_REASON_ERROR) {
-                    [self sendPlayerEvent:@"mpvEndFileError" value:end->error];
+                    [self sendPlayerEvent:(_audioErrorSeen ? @"mpvEndFileAudioError" : @"mpvEndFileError") value:end->error];
                 }
                 break;
             }
@@ -2486,6 +2559,10 @@ static void nuvioMpvWakeup(void *ctx) {
 
 - (void)selectAudioTrackId:(int)trackId {
     if (!_mpv) return;
+    if (trackId < 0) {
+        mpv_set_property_string(_mpv, "aid", "no");
+        return;
+    }
     int64_t id = trackId;
     mpv_set_property(_mpv, "aid", MPV_FORMAT_INT64, &id);
 }
@@ -3292,6 +3369,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_create(
     jlong hostViewPtr,
     jstring sourceUrl,
     jobjectArray headerLines,
+    jstring lavfOptions,
     jboolean playWhenReady,
     jlong initialPositionMs,
     jstring controlsPageUrl,
@@ -3310,10 +3388,16 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_create(
     env->GetJavaVM(&javaVm);
     jobject eventSinkRef = nullptr;
     jmethodID eventMethod = nullptr;
+    jmethodID logMethod = nullptr;
     if (eventSink) {
         eventSinkRef = env->NewGlobalRef(eventSink);
         jclass eventSinkClass = env->GetObjectClass(eventSink);
         eventMethod = env->GetMethodID(eventSinkClass, "onPlayerEvent", "(Ljava/lang/String;D)V");
+        logMethod = env->GetMethodID(eventSinkClass, "onPlayerLog", "(Ljava/lang/String;ILjava/lang/String;)V");
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            logMethod = nullptr;
+        }
         env->DeleteLocalRef(eventSinkClass);
         if (!eventMethod) {
             if (eventSinkRef) {
@@ -3327,6 +3411,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_create(
     std::string source = jstringToString(env, sourceUrl);
     std::string controls = jstringToString(env, controlsPageUrl);
     NSArray<NSString *> *headers = jstringArrayToNSArray(env, headerLines);
+    std::string lavf = jstringToString(env, lavfOptions);
     __block MpvWebPlayer *player = nil;
     __block NSString *error = nil;
     runOnMainSync(^{
@@ -3335,13 +3420,15 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_create(
                 initWithHostView:hostView
                     sourceUrl:[NSString stringWithUTF8String:source.c_str()]
                     headerLines:headers
+                     lavfOptions:[NSString stringWithUTF8String:lavf.c_str()]
                    playWhenReady:playWhenReady == JNI_TRUE
                 initialPositionMs:initialPositionMs
                      controlsUrl:[NSString stringWithUTF8String:controls.c_str()]
                  decoderPriority:decoderPriority
                           javaVm:javaVm
                        eventSink:eventSinkRef
-                     eventMethod:eventMethod];
+                     eventMethod:eventMethod
+                       logMethod:logMethod];
         } @catch (NSException *exception) {
             error = exception.reason ?: exception.name;
         }

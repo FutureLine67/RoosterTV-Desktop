@@ -11,7 +11,6 @@ import com.nuvio.app.features.debrid.DebridSettingsRepository
 import com.nuvio.app.features.debrid.DebridSettingsStorage
 import com.nuvio.app.features.details.MetaScreenSettingsStorage
 import com.nuvio.app.features.details.MetaScreenSettingsRepository
-import com.nuvio.app.features.iptv.IptvRepository
 import com.nuvio.app.features.mdblist.MdbListMetadataService
 import com.nuvio.app.features.mdblist.MdbListSettingsStorage
 import com.nuvio.app.features.mdblist.MdbListSettingsRepository
@@ -27,7 +26,6 @@ import com.nuvio.app.core.poster.CustomPosterUrlStorage
 import com.nuvio.app.core.ui.PosterCardStyleStorage
 import com.nuvio.app.features.settings.ThemeSettingsStorage
 import com.nuvio.app.features.settings.ThemeSettingsRepository
-import com.nuvio.app.features.sports.SportsRepository
 import com.nuvio.app.features.streams.StreamBadgeSettingsRepository
 import com.nuvio.app.features.streams.StreamBadgeSettingsStorage
 import com.nuvio.app.features.tmdb.TmdbSettingsStorage
@@ -153,21 +151,8 @@ object ProfileSettingsSync {
                     }
 
                     if (ProfileRepository.activeProfileId != profileId) return@withLock false
-                    val remoteHasIptv = remoteBlob.features.iptvSettingsPayload.isNotBlank()
-                    val remoteHasSports = remoteBlob.features.sportsSettingsPayload.isNotBlank()
                     applyRemoteBlob(remoteBlob)
                     skipNextPushSignature = currentObservedStateSignature()
-                    val iptvHasSources = IptvRepository.uiState.value.playlists.isNotEmpty() ||
-                        IptvRepository.uiState.value.epgSources.isNotEmpty()
-                    val sportsState = SportsRepository.uiState.value
-                    val sportsHasState = sportsState.follows.isNotEmpty() ||
-                        sportsState.picks.isNotEmpty() || sportsState.hiddenLeagues.isNotEmpty()
-                    if ((!remoteHasIptv && iptvHasSources) || (!remoteHasSports && sportsHasState)) {
-                        // The first sign-in on a device with local choices: put them in the
-                        // account now instead of waiting for the next settings change.
-                        pushToRemoteLocked(profileId, exportSettingsBlob())
-                        skipNextPushSignature = currentObservedStateSignature()
-                    }
                 } finally {
                     isApplyingRemoteBlob = false
                 }
@@ -223,8 +208,6 @@ object ProfileSettingsSync {
             TrackingSettingsRepository.uiState.map { "trakt_settings" },
             TraktCommentsSettings.enabled.map { "trakt_comments" },
             EpisodeReleaseNotificationsRepository.uiState.map { "episode_release_alerts" },
-            IptvRepository.uiState.map { iptvSyncSignature() },
-            SportsRepository.uiState.map { sportsSyncSignature() },
         )
 
         observeJob = scope.launch {
@@ -292,8 +275,6 @@ object ProfileSettingsSync {
                 notificationsSettings = NotificationsSettingsPayload(
                     episodeReleaseAlertsEnabled = EpisodeReleaseNotificationsRepository.uiState.value.isEnabled,
                 ),
-                iptvSettingsPayload = IptvRepository.exportForSync().orEmpty(),
-                sportsSettingsPayload = SportsRepository.exportForSync().orEmpty(),
             ),
         )
     }
@@ -376,13 +357,6 @@ object ProfileSettingsSync {
         TraktCommentsSettings.onProfileChanged()
 
         EpisodeReleaseNotificationsRepository.applyFromSyncEnabled(blob.features.notificationsSettings.episodeReleaseAlertsEnabled)
-
-        if (blob.features.iptvSettingsPayload.isNotBlank()) {
-            IptvRepository.applyAccountSetup(blob.features.iptvSettingsPayload)
-        }
-        if (blob.features.sportsSettingsPayload.isNotBlank()) {
-            SportsRepository.applyAccountSetup(blob.features.sportsSettingsPayload)
-        }
     }
 
     private fun ensureRepositoriesLoaded() {
@@ -401,8 +375,6 @@ object ProfileSettingsSync {
         TrackingSettingsRepository.ensureLoaded()
         TraktCommentsSettings.ensureLoaded()
         EpisodeReleaseNotificationsRepository.ensureLoaded()
-        IptvRepository.ensureLoaded()
-        SportsRepository.ensureLoaded()
     }
 
     private fun buildSignature(blob: MobileProfileSettingsBlob): String =
@@ -430,39 +402,13 @@ object ProfileSettingsSync {
         "trakt_settings=${TrackingSettingsRepository.uiState.value}",
         "trakt_comments=${TraktCommentsSettings.enabled.value}",
         "episode_release_alerts=${EpisodeReleaseNotificationsRepository.uiState.value.isEnabled}",
-        iptvSyncSignature(),
-        sportsSyncSignature(),
     ).joinToString(separator = "||")
-
-    private fun iptvSyncSignature(): String {
-        val state = IptvRepository.uiState.value
-        val playlists = state.playlists.joinToString("|") { playlist ->
-            // The hash covers URL, credentials and preferences without putting secrets in this string.
-            "${playlist.id}:${playlist.hashCode()}"
-        }
-        val guides = state.epgSources.joinToString("|") { guide ->
-            "${guide.id}:${guide.hashCode()}"
-        }
-        val favorites = state.favorites.sorted().joinToString("|")
-        val hidden = (state.hiddenGroups + state.hiddenChannels).sorted().joinToString("|")
-        return "iptv=$playlists:$guides:fav=$favorites:hidden=$hidden:format=${state.streamFormat}"
-    }
-
-    private fun sportsSyncSignature(): String {
-        val state = SportsRepository.uiState.value
-        val follows = state.follows.map { it.teamKey }.sorted().joinToString("|")
-        val picks = state.picks.values
-            .sortedBy { it.gameKey }
-            .joinToString("|") { pick -> "${pick.gameKey}:${pick.channelKey}" }
-        val hidden = state.hiddenLeagues.sorted().joinToString("|")
-        return "sports=$follows:$picks:$hidden"
-    }
 
 }
 
 @Serializable
 private data class MobileProfileSettingsBlob(
-    val version: Int = 6,
+    val version: Int = 4,
     val features: MobileProfileSettingsFeatures = MobileProfileSettingsFeatures(),
 )
 
@@ -484,8 +430,6 @@ private data class MobileProfileSettingsFeatures(
     @SerialName("trakt_settings_payload") val traktSettingsPayload: String = "",
     @SerialName("trakt_comments_settings") val traktCommentsSettings: JsonObject = JsonObject(emptyMap()),
     @SerialName("notifications_settings") val notificationsSettings: NotificationsSettingsPayload = NotificationsSettingsPayload(),
-    @SerialName("iptv_settings_payload") val iptvSettingsPayload: String = "",
-    @SerialName("sports_settings_payload") val sportsSettingsPayload: String = "",
 )
 
 @Serializable

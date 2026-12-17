@@ -3,12 +3,18 @@ package com.nuvio.app.features.sports
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class SportsAccountSyncTest {
     private val json = Json { encodeDefaults = true }
+
+    @BeforeTest
+    fun noNetwork() {
+        SportsRepository.scoreboardLoader = { _, _ -> emptyList() }
+    }
 
     @AfterTest
     fun resetStorage() {

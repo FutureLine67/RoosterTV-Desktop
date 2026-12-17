@@ -15,7 +15,30 @@ internal data class DesktopWindowGeometry(
     val y: Float,
     val width: Float,
     val height: Float,
-)
+) {
+    // A window caught mid-transition (fullscreen toggle, monitor change) can report
+    // a sliver such as 1x38. Restoring that leaves an invisible window (#1116).
+    val hasUsableSize: Boolean
+        get() = width >= MinUsableSize && height >= MinUsableSize
+
+    companion object {
+        const val MinUsableSize = 200f
+    }
+}
+
+// A saved window can still have its center on-screen while its entire sidebar is off-screen.
+internal fun DesktopWindowGeometry.fitToDisplay(displays: List<java.awt.Rectangle>): DesktopWindowGeometry? {
+    val display = displays.firstOrNull {
+        it.contains((x + width / 2).toDouble(), (y + height / 2).toDouble())
+    } ?: return null
+    val fittedWidth = width.coerceAtMost(display.width.toFloat())
+    val fittedHeight = height.coerceAtMost(display.height.toFloat())
+    return copy(
+        x = x.coerceIn(display.x.toFloat(), display.x + display.width - fittedWidth),
+        y = y.coerceIn(display.y.toFloat(), display.y + display.height - fittedHeight),
+        width = fittedWidth, height = fittedHeight,
+    ).takeIf { it.hasUsableSize }
+}
 
 internal object DesktopWindowModeStorage {
     private const val WasFullscreenKey = "was_fullscreen"
@@ -45,10 +68,25 @@ internal object DesktopWindowModeStorage {
         val y = store.getFloat(WindowYKey) ?: return null
         val width = store.getFloat(WindowWidthKey) ?: return null
         val height = store.getFloat(WindowHeightKey) ?: return null
-        return DesktopWindowGeometry(x = x, y = y, width = width, height = height)
+        val geometry = DesktopWindowGeometry(x = x, y = y, width = width, height = height)
+        if (!geometry.hasUsableSize) return null
+        return runCatching {
+            val displays = java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().screenDevices.map { device ->
+                val configuration = device.defaultConfiguration
+                val bounds = java.awt.Rectangle(configuration.bounds)
+                val insets = java.awt.Toolkit.getDefaultToolkit().getScreenInsets(configuration)
+                bounds.x += insets.left
+                bounds.y += insets.top
+                bounds.width -= insets.left + insets.right
+                bounds.height -= insets.top + insets.bottom
+                bounds
+            }
+            geometry.fitToDisplay(displays)
+        }.getOrDefault(geometry)
     }
 
     fun saveWindowedGeometry(geometry: DesktopWindowGeometry) {
+        if (!geometry.hasUsableSize) return
         store.putFloat(WindowXKey, geometry.x)
         store.putFloat(WindowYKey, geometry.y)
         store.putFloat(WindowWidthKey, geometry.width)

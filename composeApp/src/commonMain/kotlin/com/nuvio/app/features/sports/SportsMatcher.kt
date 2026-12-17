@@ -27,6 +27,7 @@ internal data class SportsChannelHit(
     val confidence: SportsMatchConfidence,
     val programmeTitle: String? = null,
     val programmeStartMs: Long = 0L,
+    val network: String? = null,
 ) {
     val strong: Boolean
         get() = confidence == SportsMatchConfidence.MANUAL || confidence == SportsMatchConfidence.STRONG
@@ -38,7 +39,8 @@ internal data class SportsChannelHit(
  *
  * Evidence order:
  * - both teams in a guide title: strong
- * - a team and its league in a guide title: strong
+ * - both teams across a guide title and description: strong
+ * - a team and its league in a guide title: likely
  * - one team in a guide title or description: likely
  * - a team in the channel name only: maybe
  * - a broadcaster in the channel name only: maybe
@@ -50,8 +52,13 @@ internal object SportsMatcher {
     const val WINDOW_BACK_MS = 8L * 3_600_000L
     const val WINDOW_AHEAD_MS = 56L * 3_600_000L
 
-    private const val MAX_HITS = 30
+    internal const val MAX_HITS = 40
 
+    private val loopMarker = Regex("""(?i)\b24\s*[/x-]\s*7\b|\b247\s*[:|]""")
+    internal fun loopChannel(channel: IptvChannel) =
+        loopMarker.containsMatchIn(channel.name) || loopMarker.containsMatchIn(channel.groupName)
+
+    private val matchup = Regex("""(?i)\s(?:vs\.?|v\.?|at|versus|@)\s""")
     private val fillerPhrases = listOf(
         "sportscenter",
         "sports center",
@@ -80,6 +87,19 @@ internal object SportsMatcher {
         "wrap up",
     )
 
+    private val national = setOf(
+        "espn", "espn2", "espnu", "espnews", "espn plus", "espn deportes", "fs1", "fs2", "nfl net", "nfl network", "nfln",
+        "nba tv", "nhl net", "nhl network", "mlb net", "mlb network", "tnt", "tbs", "trutv", "usa net", "usa network",
+        "cbssn", "cbs sports network", "btn", "big ten network", "secn", "sec network", "accn", "acc network",
+        "golf", "golf channel", "tennis channel", "fox deportes", "tudn", "univision", "telemundo", "universo", "peacock",
+        "prime video", "paramount plus", "apple tv", "netflix", "bein sports", "nbcsn", "mlb tv", "max", "truetv",
+        // UK, Canada, Australia: these don't vary by local market the way US RSNs do.
+        "sky sports", "sky sports main event", "sky sports football", "sky sports premier league", "sky sports arena",
+        "tnt sports", "dazn", "itv", "itv1", "itv4", "bbc", "bbc one", "bbc two", "bbc iplayer",
+        "tsn", "sportsnet", "sportsnet one", "ctv", "cbc",
+        "fox sports australia", "kayo", "stan sport", "seven", "nine", "optus sport"
+    )
+
     private val eventStopWords = setOf(
         "2024", "2025", "2026", "2027",
         "grand", "prix", "race", "round", "session", "day", "final", "finals",
@@ -98,6 +118,16 @@ internal object SportsMatcher {
         hiddenChannels: Set<String>,
         hiddenGroups: Set<String>,
     ): List<SportsChannelHit> {
+        if (game.league.guideOnly) {
+            // Bind a listing to its actual airing, including simulcasts on other providers.
+            return channels.asSequence().filterNot { it.key in hiddenChannels || it.groupId in hiddenGroups || loopChannel(it) }
+                .mapNotNull { channel ->
+                    val airing = programmesFor(channel).firstOrNull {
+                        it.startMs == game.startMs && it.title.trim().equals(game.name.trim(), ignoreCase = true)
+                    } ?: return@mapNotNull null
+                    SportsChannelHit(channel, "Exact guide listing", SportsMatchConfidence.STRONG, airing.title, airing.startMs)
+                }.take(MAX_HITS).toList()
+        }
         val leagueTokens = listOf(game.league.short, game.league.name)
             .map { it.trim() }
             .filter { it.length >= 3 }
@@ -106,8 +136,9 @@ internal object SportsMatcher {
         val eventTokens = if (game.hasTeams) emptyList() else eventNameTokens(game)
         if (!game.hasTeams && eventTokens.isEmpty()) return emptyList()
 
+        val networkCounts = mutableMapOf<String, Int>()
         return channels.asSequence()
-            .filterNot { channel -> channel.key in hiddenChannels || channel.groupId in hiddenGroups }
+            .filterNot { channel -> channel.key in hiddenChannels || channel.groupId in hiddenGroups || loopChannel(channel) }
             .mapNotNull { channel ->
                 bestHit(
                     game = game,
@@ -124,6 +155,12 @@ internal object SportsMatcher {
                     .thenBy { it.channel.groupName.lowercase() }
                     .thenBy { it.channel.name.lowercase() },
             )
+            .filter { hit ->
+                val network = hit.network ?: return@filter true
+                val count = networkCounts.getOrElse(network) { 0 }
+                networkCounts[network] = count + 1
+                count < (if (network in national) 8 else 12)
+            }
             .take(MAX_HITS)
             .toList()
     }
@@ -141,6 +178,8 @@ internal object SportsMatcher {
         listings.forEach { programme ->
             if (programme.stopMs < nowMs - WINDOW_BACK_MS) return@forEach
             if (programme.startMs > nowMs + WINDOW_AHEAD_MS) return@forEach
+            if (game.live && !programme.isLive(nowMs)) return@forEach
+            if (programme.stopMs - programme.startMs >= 6 * 3600000L) return@forEach
             if (isFillerTitle(programme.title)) return@forEach
             val hit = guideHit(game, programme, leagueTokens, eventTokens) ?: return@forEach
             if (best == null || hit.confidence.weight > best!!.confidence.weight) {
@@ -157,7 +196,14 @@ internal object SportsMatcher {
             )
         }
 
-        val nameTeam = game.teams.firstOrNull { team -> teamMatches(channel.name, team) }
+        // Event channels often still name last week's opponents. A single nickname
+        // in a different matchup is weaker evidence than a neutral network name.
+        val named = game.teams.filter { teamMatches(channel.name, it) }
+        if (game.hasTeams && matchup.containsMatchIn(channel.name) && named.size < 2) return null
+        if (game.hasTeams && named.size == 2) {
+            return SportsChannelHit(channel, "Channel names both teams", SportsMatchConfidence.STRONG)
+        }
+        val nameTeam = named.firstOrNull()?.takeUnless { game.live && game.hasTeams }
         if (nameTeam != null) {
             return SportsChannelHit(
                 channel = channel,
@@ -173,12 +219,20 @@ internal object SportsMatcher {
             )
         }
         val broadcaster = broadcasts.firstOrNull { token ->
-            containsWord(channel.name, token) || containsWord(channel.groupName, token)
+            containsWord(channel.name, token)
         }
         if (broadcaster != null) {
+            val network = broadcaster.lowercase().replace("+", " plus").trim()
+            if (game.live) {
+                val airing = listings.firstOrNull { it.isLive(nowMs) }
+                if (airing == null && network !in national) return null
+                if (airing != null && (matchup.containsMatchIn(airing.title) || isFillerTitle(airing.title) ||
+                    (leagueTokens + game.league.sport).none { containsWord(airing.title, it) })) return null
+            }
             return SportsChannelHit(
                 channel = channel,
                 reason = "Broadcaster channel ($broadcaster)",
+                network = network,
                 confidence = SportsMatchConfidence.TENTATIVE,
             )
         }
@@ -195,6 +249,12 @@ internal object SportsMatcher {
         val bothTeams = game.hasTeams && game.teams.all { team -> teamMatches(title, team) }
         if (bothTeams) return Hit("Guide lists both teams", SportsMatchConfidence.STRONG)
 
+        // Use the title and description together, as the Android IPTV matcher does.
+        val description = programme.description.orEmpty()
+        if (game.hasTeams && game.teams.all { team -> teamMatches(title, team) || teamMatches(description, team) }) {
+            return Hit("Guide identifies the matchup", SportsMatchConfidence.STRONG)
+        }
+
         if (!game.hasTeams) {
             val eventHits = eventTokens.count { token -> containsWord(title, token) }
             val leagueHit = leagueTokens.any { token -> containsWord(title, token) }
@@ -207,19 +267,21 @@ internal object SportsMatcher {
         }
 
         val titleTeam = game.teams.firstOrNull { team -> teamMatches(title, team) }
+        if (game.live && (matchup.containsMatchIn(title) ||
+            (leagueTokens + game.league.sport).none { containsWord(title, it) } &&
+            game.teams.none { it.name.isNotBlank() && containsWord(title, it.name) })) return null
         if (titleTeam != null) {
             val leagueHit = leagueTokens.any { token -> containsWord(title, token) }
             return if (leagueHit) {
                 Hit(
                     "Guide lists ${titleTeam.displayName} and ${game.league.short}",
-                    SportsMatchConfidence.STRONG,
+                    SportsMatchConfidence.LIKELY,
                 )
             } else {
                 Hit("Guide lists ${titleTeam.displayName}", SportsMatchConfidence.LIKELY)
             }
         }
 
-        val description = programme.description.orEmpty()
         val descriptionTeam = game.teams.firstOrNull { team -> teamMatches(description, team) }
         if (descriptionTeam != null) {
             return Hit("Description lists ${descriptionTeam.displayName}", SportsMatchConfidence.LIKELY)

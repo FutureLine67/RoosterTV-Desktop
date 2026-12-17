@@ -70,12 +70,10 @@ object DeviceLinkAuthRepository {
             val configuration = ServerConfigurationRepository.active.value
             val nonce = Uuid.random().toString()
             try {
-                val metadata = currentDeviceClientMetadata()
                 val session = startSession(
                     configuration = configuration,
                     nonce = nonce,
-                    deviceName = metadata.deviceName,
-                    deviceType = metadata.deviceType,
+                    deviceName = currentDeviceClientMetadata().deviceName,
                 )
                 _state.value = DeviceLinkAuthState.Waiting(
                     code = formatDeviceLinkCode(session.userCode),
@@ -104,13 +102,12 @@ object DeviceLinkAuthRepository {
         configuration: ServerConfiguration,
         nonce: String,
         deviceName: String,
-        deviceType: String,
     ): DeviceLinkStartResponse {
         val params = buildJsonObject {
             put("p_device_nonce", nonce)
             put("p_redirect_base_url", configuration.deviceLinkUrl())
             put("p_device_name", deviceName)
-            put("p_device_type", deviceType)
+            put("p_device_type", "mobile")
         }
         return SupabaseProvider.client.postgrest
             .rpc("start_device_login_session", params)
@@ -195,8 +192,14 @@ object DeviceLinkAuthRepository {
         }
     }
 
-    private fun ServerConfiguration.deviceLinkUrl(): String =
-        if (isCustom) "${backendUrl.trimEnd('/')}/link" else officialLinkUrl
+    private fun ServerConfiguration.deviceLinkUrl(): String {
+        val backend = backendUrl.trimEnd('/')
+        return when {
+            backend == "https://roostertv-api.nolanslab.cc" -> "https://roostertv-app.nolanslab.cc/tv-login.html"
+            isCustom -> "$backend/link"
+            else -> officialLinkUrl
+        }
+    }
 }
 
 internal fun formatDeviceLinkCode(value: String): String {

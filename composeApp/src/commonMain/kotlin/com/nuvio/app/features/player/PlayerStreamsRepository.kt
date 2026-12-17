@@ -12,6 +12,9 @@ import com.nuvio.app.features.plugins.PluginRepository
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.plugins.PluginsUiState
 import com.nuvio.app.features.servers.ServerStreams
+import com.nuvio.app.features.streams.catalogPlaybackSources
+import com.nuvio.app.features.streams.canCombineEmbeddedSources
+import com.nuvio.app.features.streams.sourceRevision
 import com.nuvio.app.features.streams.AddonStreamGroup
 import com.nuvio.app.features.streams.InstalledStreamAddonTarget
 import com.nuvio.app.features.streams.StreamAutoPlaySelector
@@ -215,7 +218,7 @@ object PlayerStreamsRepository {
         } else {
             PluginsUiState(pluginsEnabled = false)
         }
-        val requestKey = "$type::$videoId::$season::$episode::pluginsGrouped=${pluginUiState.groupStreamsByRepository}"
+        val requestKey = "$type::$videoId::$season::$episode::pluginsGrouped=${pluginUiState.groupStreamsByRepository}::sources=${sourceRevision(pluginUiState, parentMetaId)}"
         PluginRepository.setLocalPluginSearchPaused(false)
         val current = stateFlow.value
         val cachedKey = requestKeyHolder()
@@ -235,7 +238,7 @@ object PlayerStreamsRepository {
 
         val streamBadgeRules = StreamBadgeSettingsRepository.snapshot()
         val embeddedStreams = MetaDetailsRepository.findEmbeddedStreams(videoId)
-        if (embeddedStreams.isNotEmpty()) {
+        if (embeddedStreams.isNotEmpty() && !canCombineEmbeddedSources(videoId)) {
             log.d { "using embedded $panelName request=$requestKey streams=${embeddedStreams.size}" }
             val group = AddonStreamGroup(
                 addonName = embeddedStreams.first().addonName,
@@ -257,7 +260,9 @@ object PlayerStreamsRepository {
         }
 
         val isNativeServerRequest = ServerStreams.isNativeRequest(videoId)
-        val serverSources = ServerStreams.sources(type, videoId, season, episode, forceRefresh)
+        val serverSources = catalogPlaybackSources(
+            type, videoId, parentMetaId, season, episode, forceRefresh, embeddedStreams,
+        )
         val preferredGroupIds = serverSources.filter { it.preferred }.mapTo(mutableSetOf()) { it.addonId }
         val installedAddons = if (isNativeServerRequest) emptyList() else AddonRepository.uiState.value.addons.enabledAddons()
         PlayerSettingsRepository.ensureLoaded()
@@ -316,6 +321,7 @@ object PlayerStreamsRepository {
             episode = episode,
             streamAddons = streamAddons,
             serverSources = serverSources,
+            catalogRevision = sourceRevision(pluginUiState, parentMetaId),
             pluginProviderGroups = pluginProviderGroups,
             usenetSource = usenetSource,
         )

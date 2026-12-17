@@ -21,17 +21,24 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.core.deeplink.handleAppUrl
-import com.nuvio.app.core.storage.DesktopStorage
 import com.nuvio.app.core.diagnostics.SentryInitializer
+import com.nuvio.app.core.storage.DesktopJnaBootstrap
+import com.nuvio.app.core.storage.DesktopStorage
 import com.nuvio.app.core.ui.NuvioTheme
 import com.nuvio.app.core.ui.ProvideDesktopWindowInsets
 import com.nuvio.app.core.ui.platformTouchScroll
 import com.nuvio.app.features.discordrpc.DiscordPresenceManager
 import com.nuvio.app.features.p2p.P2pStreamingEngine
 import com.nuvio.app.features.plugins.configureDesktopQuickJsLibrary
-import com.nuvio.app.features.player.PlatformPlayerSurface
+import com.nuvio.app.features.iptv.DesktopCatalogStore
+import com.nuvio.app.features.iptv.IptvApi
+import com.nuvio.app.features.iptv.IptvArchive
+import com.nuvio.app.features.iptv.DesktopCatchupUrlBuilder
 import com.nuvio.app.features.iptv.IptvStorage
 import com.nuvio.app.features.iptv.IptvTime
+import com.nuvio.app.features.iptv.readDesktopIptvCatalog
+import com.nuvio.app.features.iptv.readDesktopIptvGuide
+import com.nuvio.app.features.player.PlatformPlayerSurface
 import com.nuvio.app.features.player.desktop.DesktopAppFullscreenController
 import com.nuvio.app.features.player.desktop.DesktopHostOs
 import com.nuvio.app.features.player.desktop.DesktopWindowGeometry
@@ -46,11 +53,12 @@ import com.nuvio.app.features.player.desktop.preloadNativePlayerBridgeAsync
 import com.nuvio.app.features.player.desktop.registerDesktopAppFullscreenToggle
 import com.nuvio.app.features.player.desktop.trackMaximizedBoundsForCurrentScreen
 import com.nuvio.app.features.profiles.ProfileRepository
+import com.nuvio.app.features.sports.SportsStorage
+import com.nuvio.app.features.calendar.events.CalendarBells
+import com.nuvio.app.features.sports.SportsTime
 import com.nuvio.app.features.settings.AppIconRepository
 import com.nuvio.app.features.settings.applyDesktopRendererPreference
 import com.nuvio.app.features.settings.transparentPreviewResource
-import com.nuvio.app.features.sports.SportsStorage
-import com.nuvio.app.features.sports.SportsTime
 import java.awt.Desktop
 import javax.imageio.ImageIO
 import java.awt.Color as AwtColor
@@ -61,6 +69,9 @@ import javax.swing.JComponent
  * desktop preferences, and guide times are shown in the computer's local time zone.
  */
 private fun installIptvPlatform() {
+    IptvArchive.format = DesktopCatchupUrlBuilder::build
+    IptvApi.readCatalogRows = ::readDesktopIptvCatalog
+    IptvApi.readGuideRows = ::readDesktopIptvGuide
     fun iptvStore() = DesktopStorage.store("iptv_p${ProfileRepository.activeProfileId}")
     IptvStorage.loadState = {
         iptvStore().getString("state") ?: if (ProfileRepository.activeProfileId == 1) {
@@ -71,9 +82,14 @@ private fun installIptvPlatform() {
         }
     }
     IptvStorage.saveState = { payload -> iptvStore().putString("state", payload) }
+    val catalog = DesktopCatalogStore(DesktopStorage.rootDir)
+    IptvStorage.loadCatalog = catalog::load
+    IptvStorage.saveCatalog = catalog::save
     val zone = java.time.ZoneId.systemDefault()
-    val clock = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
+    val clock = java.time.format.DateTimeFormatter.ofPattern("h:mm a")
     val calendar = java.time.format.DateTimeFormatter.ofPattern("EEE d MMM, HH:mm")
+    CalendarBells.load = { profile -> DesktopStorage.store("calendar_bells_p$profile").getString("state") }
+    CalendarBells.save = { profile, payload -> DesktopStorage.store("calendar_bells_p$profile").putString("state", payload) }
     fun sportsStore() = DesktopStorage.store("sports_p${ProfileRepository.activeProfileId}")
     SportsStorage.loadFollows = {
         sportsStore().getString("follows")
@@ -87,6 +103,7 @@ private fun installIptvPlatform() {
     SportsStorage.saveFollows = { payload -> sportsStore().putString("follows", payload) }
     val isoDay = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd")
     val shortDay = java.time.format.DateTimeFormatter.ofPattern("EEE d MMM", java.util.Locale.ENGLISH)
+    com.nuvio.app.features.sports.SportsRegions.country = { java.util.Locale.getDefault().country }
     SportsTime.nowMs = { System.currentTimeMillis() }
     SportsTime.todayIso = { java.time.LocalDate.now(zone).format(isoDay) }
     SportsTime.shiftIso = { date, offset ->
@@ -96,6 +113,7 @@ private fun installIptvPlatform() {
     SportsTime.isoOf = { epochMs ->
         java.time.Instant.ofEpochMilli(epochMs).atZone(zone).toLocalDate().format(isoDay)
     }
+    SportsTime.easternDays = { date -> easternDaysForLocalDay(date, zone) }
     SportsTime.dayLabel = { date ->
         runCatching { java.time.LocalDate.parse(date, isoDay).format(shortDay) }.getOrDefault(date)
     }
@@ -122,6 +140,7 @@ fun main(args: Array<String>) {
     }
     applyDesktopRendererPreference()
     SentryInitializer.start()
+    DesktopJnaBootstrap.configure()
     configureDesktopQuickJsLibrary()
     configureDesktopChrome()
     configureLinuxSwingGlobalsBeforeAwt()
@@ -197,7 +216,7 @@ fun main(args: Array<String>) {
             onCloseRequest = closeApplication,
             title = if (smokePlayerUrl == null) "Rooster TV" else "Rooster TV Player Smoke",
             state = windowState,
-            icon = painterResource(appIconState.selected.transparentPreviewResource),
+            icon = null,
             init = ::configureMacosWindowBeforePeer,
         ) {
             MacosAppMenuBar(
@@ -211,12 +230,13 @@ fun main(args: Array<String>) {
                 (window.contentPane as? JComponent)?.isOpaque = true
             }
             LaunchedEffect(window, appIconState.selected) {
-                val backgroundSuffix = "-transparent"
-                val iconPath = "icons/app-icon-${appIconState.selected.key}$backgroundSuffix.png"
-                Thread.currentThread().contextClassLoader.getResourceAsStream(iconPath)?.use { stream ->
-                    ImageIO.read(stream)?.let { image ->
-                        window.iconImages = listOf(image)
+                val iconPath = "icons/rooster-app-icon-transparent.png"
+                runCatching {
+                    Thread.currentThread().contextClassLoader.getResourceAsStream(iconPath)?.use { stream ->
+                        ImageIO.read(stream)
                     }
+                }.getOrNull()?.let { image ->
+                    window.iconImages = listOf(image)
                 }
             }
 
@@ -247,7 +267,7 @@ fun main(args: Array<String>) {
                         if (!isFullscreen && restoresMaximizedWindowPlacement) {
                             DesktopWindowModeStorage.saveWasMaximized(placement == WindowPlacement.Maximized)
                         }
-                        val isWindowed = placement == WindowPlacement.Floating && !isFullscreen
+                        val isWindowed = placement == WindowPlacement.Floating && !isFullscreen && !windowState.isMinimized
                         if (isWindowed && position.isSpecified) {
                             DesktopWindowModeStorage.saveWindowedGeometry(
                                 DesktopWindowGeometry(
@@ -366,6 +386,5 @@ private fun handleDesktopLaunchArgs(args: Array<String>) {
 }
 
 private fun isDesktopAppUrl(value: String): Boolean =
-    value.startsWith("roostertv://", ignoreCase = true) ||
-        value.startsWith("nuvio://", ignoreCase = true) ||
+    value.startsWith("nuvio://", ignoreCase = true) ||
         value.startsWith("stremio://", ignoreCase = true)

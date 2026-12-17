@@ -129,6 +129,7 @@ internal fun IptvSettingsOverlay(state: IptvUiState, onClose: () -> Unit) {
 private fun SettingsSourcesSection(state: IptvUiState) {
     val tokens = MaterialTheme.nuvio
     var pendingRemoval by remember { mutableStateOf<IptvPlaylist?>(null) }
+    var editing by remember { mutableStateOf<IptvPlaylist?>(null) }
     SettingsHeading("Sources")
     if (state.playlists.isEmpty()) {
         Text(
@@ -171,6 +172,19 @@ private fun SettingsSourcesSection(state: IptvUiState) {
                         style = MaterialTheme.typography.labelSmall,
                         color = tokens.colors.textMuted,
                     )
+                    val address = runCatching {
+                        io.ktor.http.Url(if (playlist.isXtream) playlist.server else playlist.m3uUrl)
+                    }.getOrNull()
+                    val origin = address?.let { "${it.protocol.name}://${it.host}:${it.port}" }.orEmpty()
+                    val sourceStatus = when {
+                        !playlist.enabled -> "Disabled"
+                        state.sourceErrors.containsKey(playlist.id) -> state.sourceErrors.getValue(playlist.id)
+                        channelCount + movieCount + seriesCount > 0 -> "Client connected"
+                        state.refreshing -> "Checking sources…"
+                        else -> "Awaiting client refresh"
+                    }
+                    Text(listOf(origin, sourceStatus).filter(String::isNotBlank).joinToString(" · "),
+                        style = MaterialTheme.typography.labelSmall, color = tokens.colors.textMuted)
                     if (playlist.isXtream && playlist.expiryMs > 0L) {
                         Text(
                             text = if (playlist.expiryMs > iptvNowMs()) {
@@ -186,6 +200,9 @@ private fun SettingsSourcesSection(state: IptvUiState) {
                             },
                         )
                     }
+                }
+                TextButton(onClick = { editing = playlist }, enabled = !state.refreshing && state.status == null) {
+                    Text("Edit")
                 }
                 IconButton(onClick = { pendingRemoval = playlist }) {
                     Icon(Icons.Filled.Delete, contentDescription = "Remove source", tint = tokens.colors.textMuted)
@@ -219,11 +236,70 @@ private fun SettingsSourcesSection(state: IptvUiState) {
             onDismiss = { pendingRemoval = null },
         )
     }
+    editing?.let { source ->
+        EditIptvSourceDialog(source, onClose = { editing = null }, onSave = {
+            editing = null
+            IptvRepository.editPlaylist(it)
+        })
+    }
+}
+
+@Composable
+private fun EditIptvSourceDialog(source: IptvPlaylist, onClose: () -> Unit, onSave: (IptvPlaylist) -> Unit) {
+    var name by remember(source.id) { mutableStateOf(source.name) }
+    var url by remember(source.id) { mutableStateOf(if (source.isXtream) source.server else "") }
+    var user by remember(source.id) { mutableStateOf(source.username) }
+    var password by remember(source.id) { mutableStateOf("") }
+    var enabled by remember(source.id) { mutableStateOf(source.enabled) }
+    var live by remember(source.id) { mutableStateOf(source.importLive) }
+    var vod by remember(source.id) { mutableStateOf(source.importVod) }
+    val address = if (source.isXtream) IptvLinks.cleanServer(url) else url.trim().ifBlank { source.m3uUrl }
+    val validAddress = runCatching { io.ktor.http.Url(address) }.getOrNull()
+        ?.let { it.host.isNotBlank() && it.protocol.name in setOf("http", "https") } == true
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Edit IPTV source") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true)
+                OutlinedTextField(url, { url = it }, label = { Text(if (source.isXtream) "Provider address" else "New playlist URL (optional)") },
+                    singleLine = true, visualTransformation = if (source.isXtream) androidx.compose.ui.text.input.VisualTransformation.None else PasswordVisualTransformation())
+                if (source.isXtream) {
+                    OutlinedTextField(user, { user = it }, label = { Text("Username") }, singleLine = true)
+                    OutlinedTextField(password, { password = it }, label = { Text("New password (optional)") },
+                        singleLine = true, visualTransformation = PasswordVisualTransformation())
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) { Switch(enabled, { enabled = it }); Text("Enabled") }
+                Row(verticalAlignment = Alignment.CenterVertically) { Switch(live, { live = it }); Text("Live TV") }
+                Row(verticalAlignment = Alignment.CenterVertically) { Switch(vod, { vod = it }); Text("On Demand") }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                onSave(source.copy(
+                    name = name.trim(), enabled = enabled, importLive = live, importVod = vod,
+                    server = if (source.isXtream) address else source.server,
+                    m3uUrl = if (source.isXtream) source.m3uUrl else address,
+                    username = user.trim(), password = password.ifBlank { source.password },
+                    expiryMs = 0L, maxConnections = 0, activeConnections = 0,
+                ))
+            }, enabled = name.isNotBlank() && validAddress && (!source.isXtream || user.isNotBlank())) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },
+    )
 }
 
 @Composable
 private fun PlaybackSection(state: IptvUiState) {
     val tokens = MaterialTheme.nuvio
+    if (com.nuvio.app.isDesktop) {
+        SettingsHeading("Live TV in Search")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            IptvModeButton("Preview first", selected = state.searchPreview) { IptvRepository.setSearchPreview(true) }
+            IptvModeButton("Watch immediately", selected = !state.searchPreview) { IptvRepository.setSearchPreview(false) }
+        }
+        Spacer(Modifier.height(16.dp))
+    }
     SettingsHeading("Live stream format")
     Text(
         text = "Some panels only serve live channels as HLS, others only as TS. Use HLS if a channel does not play.",

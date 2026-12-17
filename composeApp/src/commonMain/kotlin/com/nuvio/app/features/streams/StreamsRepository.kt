@@ -99,7 +99,7 @@ object StreamsRepository {
             episode = episode,
             manualSelection = manualSelection,
         )
-        val requestKey = "$requestToken::pluginsGrouped=${pluginUiState.groupStreamsByRepository}"
+        val requestKey = "$requestToken::pluginsGrouped=${pluginUiState.groupStreamsByRepository}::sources=${sourceRevision(pluginUiState, parentMetaId)}"
         val currentState = _uiState.value
         if (
             !forceRefresh &&
@@ -154,7 +154,7 @@ object StreamsRepository {
         }
 
         val embeddedStreams = MetaDetailsRepository.findEmbeddedStreams(videoId)
-        if (embeddedStreams.isNotEmpty()) {
+        if (embeddedStreams.isNotEmpty() && !canCombineEmbeddedSources(videoId)) {
             log.d { "Using ${embeddedStreams.size} embedded streams for type=$type id=$videoId" }
             val group = AddonStreamGroup(
                 addonName = embeddedStreams.first().addonName,
@@ -177,7 +177,9 @@ object StreamsRepository {
         }
 
         val isNativeServerRequest = ServerStreams.isNativeRequest(videoId)
-        val serverSources = ServerStreams.sources(type, videoId, season, episode, forceRefresh)
+        val serverSources = catalogPlaybackSources(
+            type, videoId, parentMetaId, season, episode, forceRefresh, embeddedStreams,
+        )
         val preferredGroupIds = serverSources.filter { it.preferred }.mapTo(mutableSetOf()) { it.addonId }
         val installedAddons = if (isNativeServerRequest) emptyList() else AddonRepository.uiState.value.addons.enabledAddons()
         val pluginScrapers = if (AppFeaturePolicy.pluginsEnabled && !isNativeServerRequest) {
@@ -235,6 +237,7 @@ object StreamsRepository {
             episode = episode,
             streamAddons = streamAddons,
             serverSources = serverSources,
+            catalogRevision = sourceRevision(pluginUiState, parentMetaId),
             pluginProviderGroups = pluginProviderGroups,
             usenetSource = usenetSource,
         )

@@ -2,19 +2,23 @@ package com.nuvio.app.features.iptv
 
 import com.nuvio.app.core.network.createApiHttpClient
 import com.nuvio.app.core.network.readBoundedResponseBody
-import io.ktor.client.plugins.compression.ContentEncoding
 import io.ktor.client.plugins.timeout
 import io.ktor.client.request.header
 import io.ktor.client.request.prepareRequest
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.HttpMethod
 import io.ktor.http.contentLength
+import io.ktor.utils.io.ByteReadChannel
+import io.ktor.utils.io.errors.IOException
+import io.ktor.utils.io.readUTF8Line
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 internal class IptvHttpException(val statusCode: Int, message: String) : Exception(message)
 
@@ -23,6 +27,7 @@ internal data class XtreamAccountInfo(
     val expiresAtMs: Long,
     val maxConnections: Int,
     val activeConnections: Int,
+    val serverTimezone: String? = null,
 )
 
 /** Everything one playlist produced in a refresh. */
@@ -49,10 +54,13 @@ internal data class SeriesInfo(
 
 /** Xtream Codes, M3U and XMLTV access for the IPTV feature. */
 internal object IptvApi {
+    var readCatalogRows: (suspend (Json, ByteReadChannel) -> List<JsonObject>)? = null
+    var readGuideRows: (suspend (ByteReadChannel, Set<String>) -> GuideBundle)? = null
     private const val DEFAULT_USER_AGENT = "RoosterTV/1.0 (Desktop)"
     private const val MAX_CATALOG_BYTES = 48 * 1024 * 1024
+    private const val MAX_M3U_LINE_BYTES = 1024 * 1024
     private const val MAX_GUIDE_BYTES = 64 * 1024 * 1024
-    private const val MAX_GUIDE_PROGRAMMES_PER_CHANNEL = 240
+    internal const val MAX_GUIDE_PROGRAMMES_PER_CHANNEL = 240
 
     // The shared client does not follow redirects for the app's API calls. IPTV panels and CDNs
     // routinely redirect (http -> https, mirror selection) and serve gzip guides, so the feature
@@ -60,10 +68,6 @@ internal object IptvApi {
     private val client by lazy {
         createApiHttpClient().config {
             followRedirects = true
-            install(ContentEncoding) {
-                gzip()
-                deflate()
-            }
         }
     }
     private val json = Json {
@@ -83,8 +87,22 @@ internal object IptvApi {
         userAgent: String = "",
     ): GuideBundle {
         if (allowedChannelIds.isEmpty()) return GuideBundle(emptyMap())
-        val text = fetchText(url, userAgent, MAX_GUIDE_BYTES)
-        return parseXmltv(text, allowedChannelIds)
+        return try {
+            fetchGuide(url, userAgent, allowedChannelIds)
+        } catch (error: IptvHttpException) {
+            if (error.statusCode != 503) throw error
+            delay(2_000)
+            fetchGuide(url, userAgent, allowedChannelIds)
+        }
+    }
+
+    private suspend fun fetchGuide(url: String, userAgent: String, allowedChannelIds: Set<String>): GuideBundle {
+        val readRows = readGuideRows
+        return if (readRows == null) {
+            parseXmltv(fetchText(url, userAgent, MAX_GUIDE_BYTES), allowedChannelIds)
+        } else {
+            readProviderResponse(url, userAgent) { channel, _ -> readRows(channel, allowedChannelIds) }
+        }
     }
 
     suspend fun seriesInfo(playlist: IptvPlaylist, seriesId: Long): SeriesInfo {
@@ -93,34 +111,46 @@ internal object IptvApi {
             "",
             MAX_CATALOG_BYTES,
         )
+        return parseSeriesInfo(text)
+    }
+
+    internal fun parseSeriesInfo(text: String): SeriesInfo {
         val root = runCatching { json.parseToJsonElement(text) }.getOrNull() as? JsonObject
             ?: throw IptvHttpException(0, "The provider returned an unexpected series response.")
         val info = root["info"] as? JsonObject
-        val episodes = root["episodes"] as? JsonObject
-        val seasons = buildList {
-            val bySeason = episodes?.entries?.mapNotNull { (seasonKey, element) ->
-                val seasonNumber = seasonKey.toIntOrNull() ?: return@mapNotNull null
-                val rows = element as? JsonArray ?: return@mapNotNull null
-                val parsed = rows.mapNotNull { row ->
-                    val obj = row as? JsonObject ?: return@mapNotNull null
-                    val episodeInfo = obj["info"] as? JsonObject
-                    IptvEpisode(
-                        id = obj.text("id")?.toLongOrNull() ?: 0L,
-                        season = obj.text("season")?.toIntOrNull() ?: seasonNumber,
-                        episode = obj.text("episode_num")?.toIntOrNull() ?: 0,
-                        title = obj.text("title")?.takeIf { it.isNotBlank() }
-                            ?: episodeInfo?.text("name").orEmpty()
-                            .takeIf { it.isNotBlank() }
-                            ?: "Episode ${obj.text("episode_num") ?: "?"}",
-                        containerExtension = obj.text("container_extension")
-                            ?: episodeInfo?.text("container_extension")
-                            ?: "mp4",
-                    )
-                }.filter { it.id > 0L }
-                if (parsed.isEmpty()) null else IptvSeason(seasonNumber, parsed)
-            }.orEmpty()
-            addAll(bySeason.sortedBy { it.season })
+        val parsed = mutableListOf<IptvEpisode>()
+        fun addRow(row: JsonElement, fallbackSeason: Int?) {
+            val obj = row as? JsonObject ?: return
+            val details = obj["info"] as? JsonObject
+            val id = obj.text("id")?.toLongOrNull()?.takeIf { it > 0L } ?: return
+            val season = obj.text("season")?.toIntOrNull() ?: details?.text("season")?.toIntOrNull() ?: fallbackSeason ?: return
+            val number = obj.text("episode_num")?.toIntOrNull() ?: obj.text("episode")?.toIntOrNull()
+                ?: details?.text("episode_num")?.toIntOrNull() ?: details?.text("episode")?.toIntOrNull() ?: return
+            parsed += IptvEpisode(
+                id = id, season = season, episode = number,
+                title = obj.text("title")?.takeIf { it.isNotBlank() }
+                    ?: details?.text("name")?.takeIf { it.isNotBlank() } ?: "Episode $number",
+                containerExtension = obj.text("container_extension")?.takeIf { it.isNotBlank() }
+                    ?: details?.text("container_extension")?.takeIf { it.isNotBlank() } ?: "mp4",
+            )
         }
+        fun addSeason(value: JsonElement, season: Int?) {
+            when (value) {
+                is JsonArray -> value.forEach { addRow(it, season) }
+                is JsonObject -> if ("id" in value) addRow(value, season) else value.values.forEach { addRow(it, season) }
+                else -> Unit
+            }
+        }
+        when (val episodes = root["episodes"]) {
+            is JsonObject -> episodes.forEach { (key, value) -> addSeason(value, key.toIntOrNull()) }
+            is JsonArray -> episodes.forEachIndexed { index, value ->
+                if (value is JsonObject && "id" in value) addRow(value, null) else addSeason(value, index)
+            }
+            else -> Unit
+        }
+        val seasons = parsed.distinctBy { it.id }.groupBy { it.season }.map { (season, rows) ->
+            IptvSeason(season, rows.sortedBy { it.episode })
+        }.sortedBy { it.season }
         return SeriesInfo(
             seasons = seasons,
             plot = info?.text("plot"),
@@ -166,8 +196,9 @@ internal object IptvApi {
                     id to (row.text("category_name") ?: "Uncategorized")
                 }
                 .toMap()
+            val categoryOrder = categoryNames.keys.withIndex().associate { it.value to it.index }
             var number = 0
-            xtreamObjectArray(playlist, "&action=get_live_streams").forEach { row ->
+            xtreamCatalog(playlist, "get_live_streams", categoryNames.keys).forEach { row ->
                 val streamId = row.text("stream_id")?.toLongOrNull() ?: return@forEach
                 val groupId = row.text("category_id").orEmpty()
                 val groupName = categoryNames[groupId] ?: "Other"
@@ -179,9 +210,13 @@ internal object IptvApi {
                     name = row.text("name") ?: "Channel $streamId",
                     logo = row.text("stream_icon"),
                     groupId = groupId,
+                    providerGroupOrder = categoryOrder[groupId],
                     groupName = groupName,
                     number = row.text("num")?.toIntOrNull()?.takeIf { it > 0 } ?: number,
                     epgChannelId = row.text("epg_channel_id"),
+                    catchup = row.text("tv_archive_duration")?.toIntOrNull()
+                        ?.takeIf { it > 0 && row.text("tv_archive") in setOf("1", "true") }
+                        ?.let { IptvCatchup(type = "xtream", days = it, serverTimezone = account.serverTimezone) },
                 )
             }
         }
@@ -193,12 +228,13 @@ internal object IptvApi {
                     id to (row.text("category_name") ?: "Movies")
                 }
                 .toMap()
-            xtreamObjectArray(playlist, "&action=get_vod_streams").forEach { row ->
+            val movieGroups = linkedSetOf<String>()
+            xtreamCatalog(playlist, "get_vod_streams", movieCategoryNames.keys).forEach { row ->
                 val id = row.text("stream_id")?.toLongOrNull()
                     ?: row.text("vod_id")?.toLongOrNull()
                     ?: return@forEach
                 val categoryId = row.text("category_id").orEmpty()
-                val categoryName = movieCategoryNames[categoryId] ?: "Movies"
+                movieGroups.add(categoryId)
                 vodItems += IptvVodItem(
                     playlistId = playlist.id,
                     playlistName = playlist.name,
@@ -208,18 +244,25 @@ internal object IptvApi {
                     name = row.text("name") ?: "Movie $id",
                     logo = row.text("stream_icon"),
                     year = row.text("year")?.takeIf { it.length >= 4 }?.take(4),
+                    externalId = row.text("imdb_id")?.takeIf { it.startsWith("tt") }.orEmpty(),
+                    description = row.text("plot") ?: row.text("description"),
+                    genres = row.text("genre"),
+                    director = row.text("director"),
+                    added = (row.text("added") ?: row.text("last_modified"))?.toLongOrNull() ?: 0L,
+                    backdrop = (row["backdrop_path"] as? JsonArray)?.firstOrNull()?.let { (it as? JsonPrimitive)?.contentOrNull },
                     rating = row.text("rating") ?: row.text("rating_5based"),
                     containerExtension = row.text("container_extension") ?: "mp4",
                 )
-                if (vodCategories.none { it.id == categoryId && it.kind == IptvVodKind.MOVIE }) {
-                    vodCategories += IptvVodCategory(
-                        id = categoryId.ifBlank { "other" },
-                        name = categoryName,
-                        kind = IptvVodKind.MOVIE,
-                        playlistId = playlist.id,
-                        playlistName = playlist.name,
-                    )
-                }
+            }
+            // The category endpoint is ordered separately from the stream listing.
+            for (id in (movieCategoryNames.keys + movieGroups)) {
+                if (id in movieGroups) vodCategories += IptvVodCategory(
+                    id = id.ifBlank { "other" },
+                    name = movieCategoryNames[id] ?: "Movies",
+                    kind = IptvVodKind.MOVIE,
+                    playlistId = playlist.id,
+                    playlistName = playlist.name,
+                )
             }
 
             val seriesCategoryNames = xtreamObjectArray(playlist, "&action=get_series_categories")
@@ -228,10 +271,11 @@ internal object IptvApi {
                     id to (row.text("category_name") ?: "Series")
                 }
                 .toMap()
-            xtreamObjectArray(playlist, "&action=get_series").forEach { row ->
+            val seriesGroups = linkedSetOf<String>()
+            xtreamCatalog(playlist, "get_series", seriesCategoryNames.keys).forEach { row ->
                 val id = row.text("series_id")?.toLongOrNull() ?: return@forEach
                 val categoryId = row.text("category_id").orEmpty()
-                val categoryName = seriesCategoryNames[categoryId] ?: "Series"
+                seriesGroups.add(categoryId)
                 val releaseDate = row.text("releaseDate") ?: row.text("release_date")
                 vodItems += IptvVodItem(
                     playlistId = playlist.id,
@@ -242,18 +286,25 @@ internal object IptvApi {
                     name = row.text("name") ?: "Series $id",
                     logo = row.text("cover"),
                     year = releaseDate?.take(4)?.takeIf { it.length == 4 },
+                    externalId = row.text("imdb_id")?.takeIf { it.startsWith("tt") }.orEmpty(),
+                    description = row.text("plot") ?: row.text("description"),
+                    genres = row.text("genre"),
+                    director = row.text("director"),
+                    added = (row.text("added") ?: row.text("last_modified"))?.toLongOrNull() ?: 0L,
+                    backdrop = (row["backdrop_path"] as? JsonArray)?.firstOrNull()?.let { (it as? JsonPrimitive)?.contentOrNull },
                     rating = row.text("rating") ?: row.text("rating_5based"),
                     containerExtension = "mp4",
                 )
-                if (vodCategories.none { it.id == categoryId && it.kind == IptvVodKind.SERIES }) {
-                    vodCategories += IptvVodCategory(
-                        id = categoryId.ifBlank { "other" },
-                        name = categoryName,
-                        kind = IptvVodKind.SERIES,
-                        playlistId = playlist.id,
-                        playlistName = playlist.name,
-                    )
-                }
+            }
+            // The category endpoint is ordered separately from the stream listing.
+            for (id in (seriesCategoryNames.keys + seriesGroups)) {
+                if (id in seriesGroups) vodCategories += IptvVodCategory(
+                    id = id.ifBlank { "other" },
+                    name = seriesCategoryNames[id] ?: "Series",
+                    kind = IptvVodKind.SERIES,
+                    playlistId = playlist.id,
+                    playlistName = playlist.name,
+                )
             }
         }
 
@@ -284,7 +335,32 @@ internal object IptvApi {
             expiresAtMs = if (expirySeconds > 0L) expirySeconds * 1000L else 0L,
             maxConnections = userInfo.text("max_connections")?.toIntOrNull() ?: 0,
             activeConnections = userInfo.text("active_cons")?.toIntOrNull() ?: 0,
+            serverTimezone = (root["server_info"] as? JsonObject)?.text("timezone"),
         )
+    }
+
+    private suspend fun xtreamCatalog(
+        playlist: IptvPlaylist,
+        action: String,
+        categoryIds: Set<String>,
+    ): List<JsonObject> {
+        val readRows = readCatalogRows
+        if (readRows != null) {
+            return readProviderResponse(playlist.apiUrl("&action=$action"), "") { channel, _ ->
+                readRows(json, channel)
+            }
+        }
+        return try {
+            xtreamObjectArray(playlist, "&action=$action")
+        } catch (error: IOException) {
+            val numericIds = categoryIds.mapNotNull { it.toLongOrNull() }.distinct()
+            if (numericIds.isEmpty()) throw error
+            val rows = mutableListOf<JsonObject>()
+            for (id in numericIds) {
+                rows += xtreamObjectArray(playlist, "&action=$action&category_id=$id")
+            }
+            rows
+        }
     }
 
     private suspend fun xtreamObjectArray(playlist: IptvPlaylist, action: String): List<JsonObject> {
@@ -300,42 +376,50 @@ internal object IptvApi {
 
     // ----- M3U -------------------------------------------------------------------------
 
-    private suspend fun loadM3u(playlist: IptvPlaylist): PlaylistBundle {
-        val text = fetchText(playlist.m3uUrl, playlist.userAgent, MAX_CATALOG_BYTES)
-        return parseM3u(playlist, text)
-    }
-
-    internal fun parseM3u(playlist: IptvPlaylist, text: String): PlaylistBundle {
-        val channels = mutableListOf<IptvChannel>()
-        val vodItems = mutableListOf<IptvVodItem>()
-        val vodCategories = mutableListOf<IptvVodCategory>()
-        var pending: ExtInf? = null
-        var fallbackNumber = 0
-
-        fun categoryFor(group: String, kind: IptvVodKind): IptvVodCategory {
-            val id = "m3u:${playlist.id}:${kind.name.lowercase()}:${group.lowercase()}"
-            return vodCategories.firstOrNull { it.id == id }
-                ?: IptvVodCategory(id, group, kind, playlist.id, playlist.name).also { vodCategories += it }
+    private suspend fun loadM3u(playlist: IptvPlaylist): PlaylistBundle =
+        readProviderResponse(playlist.m3uUrl, playlist.userAgent) { channel, _ ->
+            parseM3uLines(playlist) { channel.readUTF8Line(MAX_M3U_LINE_BYTES) }
         }
 
-        text.lineSequence().forEach { rawLine ->
-            val line = rawLine.trim()
-            if (line.isEmpty()) return@forEach
-            if (line.startsWith("#EXTINF", ignoreCase = true)) {
-                pending = parseExtInf(line)
-                return@forEach
+    internal fun parseM3u(playlist: IptvPlaylist, text: String): PlaylistBundle {
+        val lines = text.lineSequence().iterator()
+        return parseM3uLines(playlist) { if (lines.hasNext()) lines.next() else null }
+    }
+
+    private inline fun parseM3uLines(playlist: IptvPlaylist, nextLine: () -> String?): PlaylistBundle {
+        val channels = mutableListOf<IptvChannel>()
+        val vodItems = mutableListOf<IptvVodItem>()
+        val vodCategories = mutableMapOf<String, IptvVodCategory>()
+        var pending: ExtInf? = null
+        var archiveDefaults: String? = null
+        var fallbackNumber = 0
+
+        while (true) {
+            val line = nextLine()?.trim() ?: break
+            if (line.isEmpty()) continue
+            if (line.startsWith("#EXTM3U", ignoreCase = true)) {
+                archiveDefaults = line
+                continue
             }
-            if (line.startsWith("#")) return@forEach
-            val info = pending ?: return@forEach
+            if (line.startsWith("#EXTINF", ignoreCase = true)) {
+                pending = parseExtInf(line, archiveDefaults)
+                continue
+            }
+            if (line.startsWith("#")) continue
+            val info = pending ?: continue
             pending = null
             fallbackNumber += 1
             val lower = line.lowercase()
             val isSeries = "/series/" in lower || "series/" in lower
             val isMovie = "/movie/" in lower || "movie/" in lower
-            if (playlist.importVod && (isSeries || isMovie)) {
+            if (isSeries || isMovie) {
+                if (!playlist.importVod) continue
                 val kind = if (isSeries) IptvVodKind.SERIES else IptvVodKind.MOVIE
                 val group = info.groupName.ifBlank { if (isSeries) "Series" else "Movies" }
-                val category = categoryFor(group, kind)
+                val categoryId = "m3u:${playlist.id}:${kind.name.lowercase()}:${group.lowercase()}"
+                val category = vodCategories.getOrPut(categoryId) {
+                    IptvVodCategory(categoryId, group, kind, playlist.id, playlist.name)
+                }
                 vodItems += IptvVodItem(
                     playlistId = playlist.id,
                     playlistName = playlist.name,
@@ -347,9 +431,9 @@ internal object IptvApi {
                     containerExtension = line.substringAfterLast('.', "").substringBefore('?').take(6),
                     directUrl = line,
                 )
-                return@forEach
+                continue
             }
-            if (!playlist.importLive) return@forEach
+            if (!playlist.importLive) continue
             val groupName = info.groupName.ifBlank { "Uncategorized" }
             channels += IptvChannel(
                 playlistId = playlist.id,
@@ -362,12 +446,13 @@ internal object IptvApi {
                     number = info.channelNumber ?: fallbackNumber,
                     epgChannelId = info.tvgId,
                     directUrl = line,
+                    catchup = info.catchup,
                 )
         }
 
         return PlaylistBundle(
             channels = channels,
-            vodCategories = vodCategories.sortedBy { it.name.lowercase() },
+            vodCategories = vodCategories.values.sortedBy { it.name.lowercase() },
             vodItems = vodItems,
         )
     }
@@ -378,10 +463,16 @@ internal object IptvApi {
         val logo: String?,
         val tvgId: String?,
         val channelNumber: Int?,
+        val catchup: IptvCatchup?,
     )
 
-    private fun parseExtInf(line: String): ExtInf {
-        val comma = line.lastIndexOf(',')
+    private fun parseExtInf(line: String, archiveDefaults: String?): ExtInf {
+        // A comma inside a quoted attribute belongs to the value and commas in the title are legal.
+        var quoted = false
+        val comma = line.indexOfFirst { char ->
+            if (char == '"') quoted = !quoted
+            char == ',' && !quoted
+        }
         val name = if (comma >= 0) line.substring(comma + 1).trim() else ""
         val attributes = if (comma >= 0) line.substring(0, comma) else line
         return ExtInf(
@@ -391,6 +482,23 @@ internal object IptvApi {
             tvgId = attribute(attributes, "tvg-id")?.takeIf { it.isNotBlank() },
             channelNumber = attribute(attributes, "tvg-chno")?.toIntOrNull()
                 ?: attribute(attributes, "channel-number")?.toIntOrNull(),
+            catchup = parseCatchup(attributes, archiveDefaults),
+        )
+    }
+
+    private fun parseCatchup(attributes: String, defaults: String?): IptvCatchup? {
+        fun value(name: String): String? = attribute(attributes, name) ?: defaults?.let { attribute(it, name) }
+        val type = value("catchup")?.trim()?.lowercase()
+        if (type in setOf("disabled", "none", "off", "0")) return null
+        val source = value("catchup-source")?.takeIf(String::isNotBlank)
+        val days = (value("catchup-days") ?: value("timeshift"))?.toIntOrNull()
+        if (days != null && days <= 0) return null
+        if (type.isNullOrBlank() && source == null && days == null) return null
+        return IptvCatchup(
+            type = type.orEmpty().ifBlank { "default" },
+            source = source,
+            days = days ?: 1,
+            correctionHours = value("catchup-correction")?.toDoubleOrNull()?.takeIf(Double::isFinite) ?: 0.0,
         )
     }
 
@@ -476,7 +584,7 @@ internal object IptvApi {
         return decodeXmlEntities(xml.substring(tagEnd + 1, close)).trim()
     }
 
-    private fun parseXmltvTime(raw: String): Long? {
+    internal fun parseXmltvTime(raw: String): Long? {
         val digits = raw.take(14)
         if (digits.length < 12 || !digits.all { it.isDigit() }) return null
         val year = digits.substring(0, 4).toIntOrNull() ?: return null
@@ -488,7 +596,7 @@ internal object IptvApi {
         if (month !in 1..12 || day !in 1..31 || hour !in 0..23 || minute !in 0..59) return null
         var epochMs = daysFromCivil(year, month, day) * 86_400_000L +
             hour * 3_600_000L + minute * 60_000L + second * 1000L
-        val offset = raw.substring(14).trim()
+        val offset = raw.drop(14).trim()
         if (offset.length >= 5) {
             val sign = if (offset[0] == '-') -1L else 1L
             val offsetHours = offset.substring(1, 3).toIntOrNull() ?: 0
@@ -558,10 +666,18 @@ internal object IptvApi {
 
     // ----- HTTP ------------------------------------------------------------------------
 
-    private suspend fun fetchText(url: String, userAgent: String, maxBytes: Int): String {
+    private suspend fun fetchText(url: String, userAgent: String, maxBytes: Int): String =
+        readProviderResponse(url, userAgent) { channel, contentLength ->
+            readBoundedResponseBody(channel, contentLength, maxBytes)
+        }
+
+    private suspend fun <T> readProviderResponse(
+        url: String,
+        userAgent: String,
+        read: suspend (ByteReadChannel, Long?) -> T,
+    ): T {
         if (url.isBlank()) throw IptvHttpException(0, "The link is empty.")
-        var statusCode = 0
-        val body = client.prepareRequest(url) {
+        return client.prepareRequest(url) {
             method = HttpMethod.Get
             header("Accept", "*/*")
             header("User-Agent", userAgent.ifBlank { DEFAULT_USER_AGENT })
@@ -571,17 +687,12 @@ internal object IptvApi {
                 socketTimeoutMillis = 180_000
             }
         }.execute { response ->
-            statusCode = response.status.value
+            val statusCode = response.status.value
             if (statusCode !in 200..299) {
-                ""
-            } else {
-                readBoundedResponseBody(response.bodyAsChannel(), response.contentLength(), maxBytes)
+                throw IptvHttpException(statusCode, "The provider answered HTTP $statusCode.")
             }
+            read(response.bodyAsChannel(), response.contentLength())
         }
-        if (statusCode !in 200..299) {
-            throw IptvHttpException(statusCode, "The provider answered HTTP $statusCode.")
-        }
-        return body
     }
 
     // ----- JSON helpers ----------------------------------------------------------------

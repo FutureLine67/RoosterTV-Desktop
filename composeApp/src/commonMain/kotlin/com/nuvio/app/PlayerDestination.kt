@@ -64,99 +64,101 @@ internal fun PlayerDestination(
     LaunchedEffect(launch.videoId) {
         launch.videoId?.let { ResumePromptRepository.markPlayerEntered(it) }
     }
-    PlayerScreen(
-        profileId = launch.profileId,
-        title = launch.title,
-        sourceUrl = launch.sourceUrl,
-        sourceAudioUrl = launch.sourceAudioUrl,
-        sourceHeaders = launch.sourceHeaders,
-        sourceResponseHeaders = launch.sourceResponseHeaders,
-        externalSubtitles = launch.externalSubtitles,
-        streamType = launch.streamType,
-        logo = launch.logo,
-        poster = launch.poster,
-        background = launch.background,
-        seasonNumber = launch.seasonNumber,
-        episodeNumber = launch.episodeNumber,
-        episodeTitle = launch.episodeTitle,
-        episodeThumbnail = launch.episodeThumbnail,
-        streamTitle = launch.streamTitle,
-        streamSubtitle = launch.streamSubtitle,
-        initialBingeGroup = launch.bingeGroup,
-        pauseDescription = launch.pauseDescription,
-        providerName = launch.providerName,
-        providerAddonId = launch.providerAddonId,
-        contentType = launch.contentType,
-        videoId = launch.videoId,
-        parentMetaId = launch.parentMetaId,
-        parentMetaType = launch.parentMetaType,
-        torrentInfoHash = launch.torrentInfoHash,
-        torrentFileIdx = launch.torrentFileIdx,
-        torrentFilename = launch.torrentFilename,
-        torrentTrackers = launch.torrentTrackers,
-        initialPositionMs = launch.initialPositionMs,
-        initialProgressFraction = launch.initialProgressFraction,
-        contentLanguage = launch.contentLanguage,
-        subtitleExtras = launch.subtitleExtras,
-        launchId = route.launchId,
-        sourceFilename = launch.sourceFilename,
-        stream = launch.stream,
-        sourceFromLinkCache = launch.sourceFromLinkCache,
-        sourceAutoSelected = launch.sourceAutoSelected,
-        onBack = onBack,
-        onSystemBackHandlerChanged = registerSystemBack,
-        onOpenInExternalPlayer = if (externalPlayerSupported) { { request ->
-            val playerLaunch = PlayerLaunch(
-                profileId = launch.profileId,
-                title = launch.title,
-                sourceUrl = request.sourceUrl,
-                sourceHeaders = request.sourceHeaders,
-                logo = launch.logo,
-                poster = launch.poster,
-                background = launch.background,
-                seasonNumber = launch.seasonNumber,
-                episodeNumber = launch.episodeNumber,
-                episodeTitle = launch.episodeTitle,
-                episodeThumbnail = launch.episodeThumbnail,
-                streamTitle = request.streamTitle ?: launch.streamTitle,
-                streamSubtitle = launch.streamSubtitle,
-                bingeGroup = launch.bingeGroup,
-                pauseDescription = launch.pauseDescription,
-                providerName = launch.providerName,
-                providerAddonId = launch.providerAddonId,
-                contentType = launch.contentType,
-                videoId = launch.videoId,
-                parentMetaId = launch.parentMetaId,
-                parentMetaType = launch.parentMetaType,
-                initialPositionMs = request.resumePositionMs,
-                subtitleExtras = launch.subtitleExtras,
-            )
-            onExternalPlayerLaunch(playerLaunch)
-            val intentResult = ExternalPlayerPlatform.buildIntent(
-                request = request,
-                playerId = externalPlayerId,
-            )
-            when (intentResult) {
-                is ExternalPlayerIntentResult.Success -> {
-                    val launched = launchExternalPlayer(intentResult)
-                    if (!launched) {
+    com.nuvio.app.core.ui.RoosterBrandTheme {
+        PlayerScreen(
+            profileId = launch.profileId,
+            title = launch.title,
+            sourceUrl = launch.sourceUrl,
+            sourceAudioUrl = launch.sourceAudioUrl,
+            sourceHeaders = launch.sourceHeaders,
+            sourceResponseHeaders = launch.sourceResponseHeaders,
+            externalSubtitles = launch.externalSubtitles,
+            streamType = launch.streamType,
+            logo = launch.logo,
+            poster = launch.poster,
+            background = launch.background,
+            seasonNumber = launch.seasonNumber,
+            episodeNumber = launch.episodeNumber,
+            episodeTitle = launch.episodeTitle,
+            episodeThumbnail = launch.episodeThumbnail,
+            streamTitle = launch.streamTitle,
+            streamSubtitle = launch.streamSubtitle,
+            initialBingeGroup = launch.bingeGroup,
+            pauseDescription = launch.pauseDescription,
+            providerName = launch.providerName,
+            providerAddonId = launch.providerAddonId,
+            contentType = launch.contentType,
+            videoId = launch.videoId,
+            parentMetaId = launch.parentMetaId,
+            parentMetaType = launch.parentMetaType,
+            torrentInfoHash = launch.torrentInfoHash,
+            torrentFileIdx = launch.torrentFileIdx,
+            torrentFilename = launch.torrentFilename,
+            torrentTrackers = launch.torrentTrackers,
+            initialPositionMs = launch.initialPositionMs,
+            initialProgressFraction = launch.initialProgressFraction,
+            contentLanguage = launch.contentLanguage,
+            subtitleExtras = launch.subtitleExtras,
+            launchId = route.launchId,
+            sourceFilename = launch.sourceFilename,
+            stream = launch.stream,
+            sourceFromLinkCache = launch.sourceFromLinkCache,
+            sourceAutoSelected = launch.sourceAutoSelected,
+            onBack = onBack,
+            onSystemBackHandlerChanged = registerSystemBack,
+            onOpenInExternalPlayer = if (externalPlayerSupported) { { request ->
+                val playerLaunch = PlayerLaunch(
+                    profileId = launch.profileId,
+                    title = launch.title,
+                    sourceUrl = request.sourceUrl,
+                    sourceHeaders = request.sourceHeaders,
+                    logo = launch.logo,
+                    poster = launch.poster,
+                    background = launch.background,
+                    seasonNumber = launch.seasonNumber,
+                    episodeNumber = launch.episodeNumber,
+                    episodeTitle = launch.episodeTitle,
+                    episodeThumbnail = launch.episodeThumbnail,
+                    streamTitle = request.streamTitle ?: launch.streamTitle,
+                    streamSubtitle = launch.streamSubtitle,
+                    bingeGroup = launch.bingeGroup,
+                    pauseDescription = launch.pauseDescription,
+                    providerName = launch.providerName,
+                    providerAddonId = launch.providerAddonId,
+                    contentType = launch.contentType,
+                    videoId = launch.videoId,
+                    parentMetaId = launch.parentMetaId,
+                    parentMetaType = launch.parentMetaType,
+                    initialPositionMs = request.resumePositionMs,
+                    subtitleExtras = launch.subtitleExtras,
+                )
+                onExternalPlayerLaunch(playerLaunch)
+                val intentResult = ExternalPlayerPlatform.buildIntent(
+                    request = request,
+                    playerId = externalPlayerId,
+                )
+                when (intentResult) {
+                    is ExternalPlayerIntentResult.Success -> {
+                        val launched = launchExternalPlayer(intentResult)
+                        if (!launched) {
+                            NuvioToastController.show(externalPlayerFailedText)
+                        } else if (externalPlayerId == "infuse") {
+                            popBack()
+                        }
+                    }
+                    ExternalPlayerIntentResult.NotConfigured -> {
+                        NuvioToastController.show(externalPlayerNotConfiguredText)
+                    }
+                    ExternalPlayerIntentResult.Failed -> {
                         NuvioToastController.show(externalPlayerFailedText)
-                    } else if (externalPlayerId == "infuse") {
-                        popBack()
                     }
                 }
-                ExternalPlayerIntentResult.NotConfigured -> {
-                    NuvioToastController.show(externalPlayerNotConfiguredText)
-                }
-                ExternalPlayerIntentResult.Failed -> {
-                    NuvioToastController.show(externalPlayerFailedText)
-                }
-            }
-        } } else null,
-        onOpenExternalUrl = { url ->
-            openExternalStreamUrl(url)
-        },
-        onOpenPartyMedia = onOpenPartyMedia,
-        modifier = Modifier.fillMaxSize(),
-    )
+            } } else null,
+            onOpenExternalUrl = { url ->
+                openExternalStreamUrl(url)
+            },
+            onOpenPartyMedia = onOpenPartyMedia,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
 }

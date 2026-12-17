@@ -142,7 +142,7 @@ internal suspend fun vodStackDetails(source: VodStackSource, item: IptvVodItem):
         val matches = runCatching { vodStackSearch(source, item.kind, item.name) }.getOrDefault(emptyList())
         val match = matches.firstOrNull {
             it.id.startsWith("vodstack:") && it.name.equals(item.name, ignoreCase = true)
-        } ?: matches.firstOrNull { it.id.startsWith("vodstack:") }
+        }
         if (match != null) meta = readMeta(source, item.kind, match.id) ?: meta
     }
     val videos = meta?.videos.orEmpty()
