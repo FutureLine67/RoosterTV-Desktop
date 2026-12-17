@@ -8,7 +8,7 @@
     Bring your own sources. Rooster TV turns them into a library with artwork, ratings, subtitles, and your place saved on every screen.
   </p>
 
-  [Website](https://roostertv.nolanslab.cc) · [Releases](https://github.com/FutureLine67/roostertv/releases/latest)
+  [Website](https://roostertv.nolanslab.cc) · [Releases](https://github.com/FutureLine67/RoosterTV-Desktop/releases)
 
 </div>
 
@@ -20,17 +20,19 @@ Expect breaking changes with every update. Features, settings, stored data, and 
 
 ## Get Rooster TV
 
-Download the latest build from [GitHub Releases](https://github.com/FutureLine67/roostertv/releases/latest).
+Use the [RoosterTV downloads page](https://roostertv.nolanslab.cc/downloads) or [GitHub releases](https://github.com/FutureLine67/RoosterTV-Desktop/releases).
 
-- Windows: MSI installer
-- macOS: DMG installer
-- Linux: DEB, RPM, Flatpak, or AppImage
+- [Windows x64 MSI](https://roostertv.nolanslab.cc/downloads/windows/latest)
+- [macOS for Apple silicon](https://roostertv.nolanslab.cc/downloads/macos/latest) or [macOS for Intel](https://roostertv.nolanslab.cc/downloads/macos/intel)
+- [Linux amd64 DEB](https://roostertv.nolanslab.cc/downloads/linux/latest)
+
+On a Mac, check **Apple menu → About This Mac** to identify your chip or processor. Open the matching DMG and drag RoosterTV to Applications. The initial Mac preview has no Developer ID signature or Apple notarization. macOS may block it from opening.
 
 ## Build from source
 
 ```bash
-git clone https://github.com/FutureLine67/roostertv.git
-cd roostertv/apps/iptv-windows
+git clone https://github.com/FutureLine67/RoosterTV-Desktop.git
+cd RoosterTV-Desktop
 ```
 
 ### Run the app
@@ -64,7 +66,7 @@ Windows PowerShell:
 macOS:
 
 ```bash
-./scripts/build-macos-release-dmgs.sh --package-only
+./gradlew :composeApp:packageReleaseDmg --no-configuration-cache
 ```
 
 Linux:
@@ -77,15 +79,9 @@ The shared app is built with Kotlin Multiplatform and Compose Multiplatform.
 
 ### macOS
 
-The app targets macOS 13 and later, Apple Silicon and Intel. The DMG build runs on a Mac:
+The [macOS workflow](.github/workflows/macos-dmg.yml) builds separate DMGs on native Apple silicon and Intel runners. Each job fetches its Git LFS libraries, packages the app with the RoosterTV backend, mounts the image, loads the native player libraries, checks the opening video and launches the app. The workflow requires the repository variable `NUVIO_BACKEND_KEY` for the public client key.
 
-```bash
-./scripts/build-macos-release-dmgs.sh --package-only
-```
-
-The release workflow builds, signs and notarizes both DMGs on GitHub's macOS runners. Signing
-needs `NUVIO_MACOS_SIGNING_IDENTITY` and the notary values; with no certificate it builds an
-unsigned DMG. The app bundle is `RoosterTV.app` with bundle ID `cc.nolanslab.roostertv.desktop`.
+The preview build uses `RoosterTV.app` with the bundle identifier `cc.nolanslab.roostertv.desktop`. This workflow does not use Apple signing credentials. Its DMGs are testing artifacts. Publish them alongside the matching Windows and Linux installers so that all desktop clients find their package on the same release.
 
 ## License
 
