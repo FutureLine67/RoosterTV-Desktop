@@ -53,11 +53,11 @@ actual object AppUpdaterPlatform {
         get() = currentOs != DesktopUpdaterOs.UNKNOWN && linuxInstallMethod != LinuxInstallMethod.FLATPAK
 
     actual val releaseSource: AppUpdateReleaseSource = AppUpdateReleaseSource(
-        owner = if (currentOs == DesktopUpdaterOs.WINDOWS) "FutureLine67" else "NuvioMedia",
-        repo = if (currentOs == DesktopUpdaterOs.WINDOWS) "RoosterTV-Windows" else "NuvioDesktop",
+        owner = "FutureLine67",
+        repo = "RoosterTV-Windows",
         channelBranch = null,
         includePrereleases = true,
-        userAgent = if (currentOs == DesktopUpdaterOs.WINDOWS) "RoosterTV" else "NuvioDesktop",
+        userAgent = "RoosterTV",
     )
 
     actual val assetSelector: AppUpdateAssetSelector
