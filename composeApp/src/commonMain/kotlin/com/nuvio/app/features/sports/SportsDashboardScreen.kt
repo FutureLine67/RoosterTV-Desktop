@@ -245,6 +245,13 @@ internal fun SportsDashboardBody(
                 onEdit = { editLeagues = true },
                 onRefresh = SportsRepository::refreshDashboard,
             )
+            if (state.savingFollows) {
+                Text("Saving My Sports…", color = Color.White)
+            } else if (state.deviceOnlyTeams > 0) {
+                TextButton(onClick = SportsRepository::syncDeviceTeams) {
+                    Text("Save device-only teams to this profile (${state.deviceOnlyTeams})", color = Color.White)
+                }
+            }
             if (state.syncFailed) {
                 TextButton(onClick = SportsRepository::refreshDashboard) {
                     Text("Saved on this device. Retry My Sports sync", color = Color.White)

@@ -33,6 +33,8 @@ internal data class SportsUiState(
     val loaded: Boolean = false,
     val loading: Boolean = false,
     val syncFailed: Boolean = false,
+    val savingFollows: Boolean = false,
+    val deviceOnlyTeams: Int = 0,
     val error: String? = null,
     val day: String = "",
     val games: List<SportsGame> = emptyList(),
@@ -203,6 +205,8 @@ internal object SportsRepository {
         val restored = runCatching {
             json.decodeFromString<SportsPersistedState>(payload)
         }.getOrNull() ?: return@synchronized
+        // A delayed account pull cannot replace a durable unacknowledged click.
+        if (persisted.pending != null && loadedProfile == ProfileRepository.activeProfileId) return@synchronized
         val current = _state.value
         if (
             current.preferences == restored.preferences && current.follows == restored.follows && current.leagueFollows == restored.leagueFollows &&
@@ -296,6 +300,7 @@ internal object SportsRepository {
         val profile = loadedProfile
         if (owner == null || profile == null || profile != ProfileRepository.activeProfileId) {
             persist()
+            _state.update { it.copy(syncFailed = true, savingFollows = false) }
             return
         }
         val pending = persisted.pending?.takeIf { it.owner == owner && it.profile == profile }
@@ -303,12 +308,24 @@ internal object SportsRepository {
         val edit = transform(pending)
         persisted = persisted.copy(pending = edit)
         persist()
+        _state.update { it.copy(savingFollows = true, syncFailed = false) }
         scope.launch {
-            delay(350)
-            if (synchronized(editLock) { persisted.pending === edit } && accountOwner() == owner) {
+            // Keep retrying while the app is open, even if Sports is no longer visible.
+            for (wait in listOf(50L, 2_000L, 10_000L, 30_000L, 60_000L)) {
+                delay(wait)
+                if (synchronized(editLock) { persisted.pending !== edit || loadedProfile != profile } ||
+                    accountOwner() != owner || ProfileRepository.activeProfileId != profile) break
                 pullCloudSetup(profile)
             }
         }
+    }
+
+    // Old installs have no account identifier on device-only teams. Require an
+    // explicit tap before exporting these to the account currently signed in.
+    fun syncDeviceTeams() = synchronized(editLock) {
+        if (accountOwner() == null || loadedProfile != ProfileRepository.activeProfileId) return@synchronized
+        val teams = _state.value.follows.filterNot { it.identity in persisted.importedTeams }
+        if (teams.isNotEmpty()) queueEdit { edit -> edit.copy(teams = edit.teams + teams.associateBy { it.identity }) }
     }
 
     fun updatePreferences(key: String, values: List<String>) = synchronized(editLock) {
@@ -339,7 +356,11 @@ internal object SportsRepository {
         if (profileId != loadedProfile || profileId != ProfileRepository.activeProfileId) return@withLock
         val setup = try {
             when {
-                edit != null -> cloudSetupWriter(edit)
+                edit != null -> cloudSetupWriter(edit).also { snapshot ->
+                    if (edit.teams.isNotEmpty() && (!snapshot.hasTeamSnapshot || edit.teams.any { (key, expected) ->
+                            snapshot.sportsFollows.any { it.identity == key } != (expected != null)
+                        })) error("The server has not confirmed the team changes")
+                }
                 forceRefresh -> LiveTvCloudSetupClient.load(profileId, true)
                 else -> cloudSetupLoader(profileId)
             }
@@ -347,7 +368,7 @@ internal object SportsRepository {
             throw cancelled
         } catch (_: Exception) {
             if (edit != null && owner == accountOwner() && profileId == loadedProfile) {
-                _state.update { it.copy(syncFailed = true) }
+                if (synchronized(editLock) { persisted.pending === edit }) _state.update { it.copy(syncFailed = true, savingFollows = false) }
             }
             null
         } ?: return@withLock
@@ -364,7 +385,7 @@ internal object SportsRepository {
         val before = persisted
         if (acknowledged != null) {
             persisted = persisted.copy(pending = null)
-            _state.update { it.copy(syncFailed = false) }
+            _state.update { it.copy(syncFailed = false, savingFollows = false) }
         }
         var merged = current.follows
         var leagues = current.leagueFollows
@@ -373,6 +394,7 @@ internal object SportsRepository {
             val localOnly = current.follows.filterNot { local ->
                 local.identity in before.importedTeams || setup.sportsFollows.any { it.sameFollow(local) }
             }
+            _state.update { it.copy(deviceOnlyTeams = localOnly.size) }
             merged = (setup.sportsFollows.filterNot { it.identity in before.removedFollows } + localOnly)
                 .distinctBy { it.identity }
             persisted = persisted.copy(importedTeams = imported, removedFollows = before.removedFollows intersect imported)

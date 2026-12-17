@@ -97,7 +97,11 @@ internal object LiveTvCloudSetupClient {
     }
 
     internal suspend fun saveSports(edit: SportsEdits): LiveTvCloudSetup =
-        parseSetup(saveProfileSettings(edit.owner, edit.profile) { patchSportsSetup(it, edit) }, edit.profile)
+        saveProfileSettings(edit.owner, edit.profile) { patchSportsSetup(it, edit) }.let { changed ->
+            if (edit.teams.isEmpty()) parseSetup(changed, edit.profile)
+            else load(edit.profile, forceRefresh = true)
+                ?: throw LiveTvCloudSetupException("Could not verify your saved teams.")
+        }
 
     internal suspend fun readCalendar(profile: Int): List<com.nuvio.app.features.calendar.events.CalendarFollow>? =
         loadData(false)?.let { readCalendarFollows(it, profile) }
@@ -133,6 +137,7 @@ internal object LiveTvCloudSetupClient {
             val access = token()
             client.prepareRequest(url) {
                 method = HttpMethod.Put
+                header(HttpHeaders.UserAgent, "RoosterTV/1.0 (Windows)")
                 header(HttpHeaders.Authorization, "Bearer $access")
                 header("apikey", configuration.publishableKey)
                 contentType(ContentType.Application.Json)

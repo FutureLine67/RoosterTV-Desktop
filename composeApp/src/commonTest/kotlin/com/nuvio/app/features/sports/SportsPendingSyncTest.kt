@@ -105,4 +105,26 @@ class SportsPendingSyncTest {
         SportsRepository.pullCloudSetup(1)
         assertTrue(SportsRepository.uiState.value.follows.isEmpty())
     }
+
+    @Test fun bluesSurviveStaleResponseRestartAndConcurrentProfileSync() = runTest {
+        val writer = SportsRepository.cloudSetupWriter
+        remote = Json.parseToJsonElement("""{"sports_mine":{"teams":[{"l":"baseball/mlb","id":"24","n":"Cardinals","a":"STL"}]},"local_channels":{"zip":"62232"}}""").jsonObject
+        SportsRepository.pullCloudSetup(1)
+        SportsRepository.cloudSetupWriter = { LiveTvCloudSetupClient.parseSetup(remote, 1) }
+        SportsRepository.toggleTeam(SportsLeague("hockey/nhl", "Hockey", "NHL", "NHL"),
+            SportsTeam("19", "St. Louis Blues", "Blues", "STL", "", null, "", "", false, true))
+        SportsRepository.pullCloudSetup(1)
+        assertNotNull(pending())
+        assertTrue(SportsRepository.uiState.value.syncFailed)
+        SportsRepository.applyAccountSetup("""{"follows":[]}""")
+        assertNotNull(pending())
+        SportsRepository.reloadForProfile()
+        SportsRepository.cloudSetupWriter = writer
+        SportsRepository.pullCloudSetup(1)
+        assertNull(pending())
+        SportsRepository.reloadForProfile()
+        SportsRepository.pullCloudSetup(1)
+        assertEquals(setOf("19","24"), SportsRepository.uiState.value.follows.map { it.teamId }.toSet())
+        assertTrue(remote["local_channels"].toString().contains("62232"))
+    }
 }
