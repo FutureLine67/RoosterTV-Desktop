@@ -110,7 +110,8 @@ internal fun SportsDashboardScreen(
     val state by SportsRepository.uiState.collectAsStateWithLifecycle()
     val iptvState by IptvRepository.uiState.collectAsStateWithLifecycle()
     val account by com.nuvio.app.core.auth.AuthRepository.state.collectAsStateWithLifecycle()
-    val profile = com.nuvio.app.features.profiles.ProfileRepository.activeProfileId
+    val profiles by com.nuvio.app.features.profiles.ProfileRepository.state.collectAsStateWithLifecycle()
+    val profile = profiles.activeProfile?.profileIndex ?: com.nuvio.app.features.profiles.ProfileRepository.activeProfileId
     LaunchedEffect(active, profile, account) {
         if (!active) return@LaunchedEffect
         SportsRepository.ensureLoaded()
