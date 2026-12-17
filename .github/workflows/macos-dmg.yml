@@ -1,0 +1,62 @@
+name: Build RoosterTV for macOS
+on:
+  workflow_dispatch:
+  push:
+    branches: [release/roostertv-mac-*]
+
+permissions:
+  contents: read
+
+jobs:
+  dmg:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: xcode-27
+          - arch: x86_64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      MAC_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Fetch the native media libraries for this Mac
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "$MAC_ARCH"
+          native="composeApp/src/desktopMain/native/macos/runtime/$MAC_ARCH"
+          git lfs pull --include="$native/**" --exclude=""
+          lipo "$native/libmpv.2.dylib" -verify_arch "$MAC_ARCH"
+          python3 scripts/check-macos-libmpv.py "$native"
+          chmod +x gradlew
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: |
+            17
+            21
+      - name: Build the RoosterTV app and disk image
+        env:
+          BACKEND_KEY: ${{ vars.NUVIO_BACKEND_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$BACKEND_KEY"
+          printf 'NUVIO_SUPABASE_URL=https://roostertv-api.nolanslab.cc\nNUVIO_SUPABASE_ANON_KEY=%s\n' "$BACKEND_KEY" > local.properties
+          sed -i '' '/org.gradle.toolchains.foojay-resolver-convention/d' settings.gradle.kts
+          ./gradlew :composeApp:packageReleaseDmg "-Pnuvio.macos.arch=$MAC_ARCH" \
+            -Pcompose.desktop.packaging.checkJdkVendor=false --no-configuration-cache \
+            --no-daemon --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx7g -Dfile.encoding=UTF-8' \
+            -Pkotlin.compiler.execution.strategy=in-process
+      - name: Mount the image, check the player and launch RoosterTV
+        run: bash scripts/macos/verify-dmg.sh "$MAC_ARCH"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RoosterTV-macOS-${{ matrix.arch }}
+          path: composeApp/build/compose/release-dmgs/RoosterTV-macOS-*.dmg
+          compression-level: 0
+          if-no-files-found: error
