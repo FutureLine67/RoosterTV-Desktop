@@ -47,7 +47,7 @@ class WindowsLiveSearchTest {
         } finally {
             compose.runOnIdle {
                 ControllerFocusEngine.clearFocus()
-                ControllerManager.notifyMouseOrKeyboardInput()
+                ControllerManager.forceDeactivateController()
             }
         }
     }
