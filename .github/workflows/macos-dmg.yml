@@ -22,7 +22,7 @@ jobs:
     env:
       MAC_ARCH: ${{ matrix.arch }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - name: Fetch the native media libraries for this Mac
@@ -31,7 +31,7 @@ jobs:
           test "$(uname -m)" = "$MAC_ARCH"
           native="composeApp/src/desktopMain/native/macos/runtime/$MAC_ARCH"
           git lfs pull --include="$native/**" --exclude=""
-          lipo -verify_arch "$MAC_ARCH" "$native/libmpv.2.dylib"
+          lipo "$native/libmpv.2.dylib" -verify_arch "$MAC_ARCH"
           chmod +x gradlew
       - uses: actions/setup-java@v4
         with:

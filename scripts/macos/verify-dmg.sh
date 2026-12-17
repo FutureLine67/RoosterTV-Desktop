@@ -11,11 +11,11 @@ app="$mount/RoosterTV.app/Contents"
 exe="$app/MacOS/RoosterTV"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = cc.nolanslab.roostertv.desktop
 test -x "$exe"
-lipo -verify_arch "$arch" "$exe"
+lipo "$exe" -verify_arch "$arch"
 native=$(find "$app" -name libplayer_bridge.dylib -print -quit)
 test -n "$native"
 for library in "$native" "$(dirname "$native")"/{libmpv.2,libnuvio_engine}.dylib; do
-  lipo -verify_arch "$arch" "$library"
+  lipo "$library" -verify_arch "$arch"
 done
 python3 - "$app" "$native" <<'PY'
 import ctypes, sys, zipfile
