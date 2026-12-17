@@ -46,6 +46,6 @@ jobs:
   build:
     needs: sync
     if: needs.sync.outputs.candidate != ''
-    uses: ./.github/workflows/test-build.yml
+    uses: ./.github/workflows/windows-package.yml
     with:
       ref: ${{ needs.sync.outputs.candidate }}
