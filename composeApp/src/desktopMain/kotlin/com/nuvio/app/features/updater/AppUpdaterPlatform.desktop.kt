@@ -54,7 +54,7 @@ actual object AppUpdaterPlatform {
 
     actual val releaseSource: AppUpdateReleaseSource = AppUpdateReleaseSource(
         owner = "FutureLine67",
-        repo = "RoosterTV-Windows",
+        repo = "RoosterTV-Desktop",
         channelBranch = null,
         includePrereleases = true,
         userAgent = "RoosterTV",
