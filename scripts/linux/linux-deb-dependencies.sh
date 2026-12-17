@@ -4,6 +4,7 @@
 
 readonly -a NUVIO_LINUX_DEB_RUNTIME_DEPENDENCIES=(
     libmpv2
+    mpv
     libwebkit2gtk-4.1-0
     libxcomposite1
     libxext6

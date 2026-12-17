@@ -43,6 +43,7 @@ jobs:
           sudo apt-get install -y "./$deb"
           desktop-file-validate /usr/share/applications/roostertv.desktop
           test -x /opt/roostertv/bin/RoosterTV
+          test -x /usr/bin/mpv
           xvfb-run -a bash -ec '/opt/roostertv/bin/RoosterTV & pid=$!; sleep 22; kill -0 "$pid"; kill "$pid"'
           version=$(sed -n 's/^VERSION_NAME=//p' composeApp/Configuration/DesktopVersion.properties)
           cp "$deb" "RoosterTV-Linux-x86_64-$version.deb"
