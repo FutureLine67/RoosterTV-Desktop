@@ -37,6 +37,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.SportsSoccer
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.rounded.Settings
@@ -328,6 +329,9 @@ internal fun AppTabHost(
                 )
             }
 
+            AppScreenTab.Local -> RoosterBrandTheme {
+                com.nuvio.app.features.iptv.LocalTvPage { launch -> actions.onLiveTvPlay?.invoke(launch) }
+            }
             AppScreenTab.Sports -> RoosterBrandTheme {
                 SportsDashboardScreen(
                     active = selectedTab == AppScreenTab.Sports && state.tabsRouteActiveState.value,
@@ -988,6 +992,22 @@ internal fun DesktopHoverSidebar(
                     Icon(
                         imageVector = Icons.Filled.LiveTv,
                         contentDescription = stringResource(Res.string.compose_nav_live_tv),
+                        modifier = Modifier.size(DesktopSidebarIconSize),
+                        tint = color,
+                    )
+                }
+                DesktopSidebarItem(
+                    selectedRailItem = selectedRailItem,
+                    rowHeight = rowHeight,
+                    id = "sidebar_local",
+                    label = "Local",
+                    selected = selectedTab == AppScreenTab.Local,
+                    expanded = sidebarExpanded,
+                    onClick = { selectTab(AppScreenTab.Local) },
+                ) { color ->
+                    Icon(
+                        imageVector = Icons.Filled.LocationOn,
+                        contentDescription = "Local",
                         modifier = Modifier.size(DesktopSidebarIconSize),
                         tint = color,
                     )

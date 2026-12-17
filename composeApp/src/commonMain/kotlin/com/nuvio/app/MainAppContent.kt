@@ -448,7 +448,7 @@ internal fun MainAppContent(
         when (tab) {
             AppScreenTab.Home -> homeScrollToTopRequests.tryEmit(Unit)
             AppScreenTab.LiveTv -> Unit
-            AppScreenTab.Sports -> Unit
+            AppScreenTab.Local, AppScreenTab.Sports -> Unit
             AppScreenTab.OnDemand -> Unit
             AppScreenTab.Calendar -> Unit
             AppScreenTab.Search -> {
@@ -1528,6 +1528,7 @@ internal fun MainAppContent(
                         val tabName = when (selectedTab) {
                             AppScreenTab.Home -> "home"
                             AppScreenTab.LiveTv -> "live_tv"
+                            AppScreenTab.Local -> "local"
                             AppScreenTab.Sports -> "sports"
                             AppScreenTab.OnDemand -> "on_demand"
                             AppScreenTab.Calendar -> "calendar"

@@ -54,6 +54,11 @@ internal object NativePlayerBridge {
      */
     external fun initGtkEarly(): Boolean
 
+    // Read at native player creation so changes do not restart a playing stream.
+    @Suppress("unused")
+    fun playbackBufferSeconds(): Int =
+        com.nuvio.app.features.iptv.IptvRepository.uiState.value.bufferSeconds.coerceIn(4, 150)
+
     external fun create(
         hostViewPtr: Long,
         sourceUrl: String,

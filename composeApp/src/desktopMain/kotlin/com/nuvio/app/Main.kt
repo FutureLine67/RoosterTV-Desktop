@@ -318,6 +318,7 @@ fun main(args: Array<String>) {
                     ) {
                         MiddleClickAutoscroll { App() }
                     }
+                    NuvioTheme { RoosterOpening() }
                 }
             } else {
                 // The player surface reads LocalNuvioPlatformDensity, which only

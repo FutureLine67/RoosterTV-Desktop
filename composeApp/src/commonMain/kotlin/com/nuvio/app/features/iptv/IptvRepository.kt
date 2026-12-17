@@ -49,6 +49,7 @@ internal data class IptvUiState(
     val streamFormat: IptvStreamFormat = IptvStreamFormat.AUTO,
     val searchResultsView: String = "cards",
     val searchPreview: Boolean = true,
+    val bufferSeconds: Int = 60,
     val selectedPlaylistId: String? = null,
     val selectedGroupId: String = IptvGroup.ALL,
     // Selection within an expanded provider section is independent of the global source filter.
@@ -174,6 +175,7 @@ internal object IptvRepository {
                 streamFormat = persisted.streamFormat,
                 searchResultsView = persisted.searchResultsView,
                 searchPreview = persisted.searchPreview,
+                bufferSeconds = persisted.bufferSeconds,
                 selectedChannelKey = persisted.lastChannelKey,
                 selectedPlaylistId = persisted.selectedPlaylistId,
                 lastUpdatedMs = persisted.lastUpdatedMs,
@@ -483,6 +485,7 @@ internal object IptvRepository {
             streamFormat = restored.streamFormat,
             searchResultsView = current.searchResultsView,
             searchPreview = current.searchPreview,
+            bufferSeconds = current.bufferSeconds,
             selectedPlaylistId = restored.selectedPlaylistId
                 ?.takeIf { id -> effectivePlaylists.any { it.id == id } }
                 ?: effectivePlaylists.firstOrNull()?.id,
@@ -974,6 +977,12 @@ internal object IptvRepository {
         persist()
     }
 
+    fun setBufferSeconds(seconds: Int) {
+        require(seconds in listOf(4, 30, 60, 90, 150))
+        _state.update { it.copy(bufferSeconds = seconds) }
+        persist()
+    }
+
     fun setSearchPreview(enabled: Boolean) {
         _state.update { it.copy(searchPreview = enabled) }
         persist()
@@ -1003,6 +1012,7 @@ internal object IptvRepository {
                 streamFormat = restored.streamFormat,
                 searchResultsView = restored.searchResultsView,
                 searchPreview = restored.searchPreview,
+                bufferSeconds = restored.bufferSeconds,
                 selectedPlaylistId = restored.selectedPlaylistId,
                 selectedChannelKey = restored.lastChannelKey,
                 error = null,
@@ -1323,6 +1333,7 @@ internal object IptvRepository {
         streamFormat = state.streamFormat,
         searchResultsView = state.searchResultsView,
         searchPreview = state.searchPreview,
+        bufferSeconds = state.bufferSeconds,
         selectedPlaylistId = state.selectedPlaylistId,
         lastChannelKey = state.selectedChannelKey,
         lastUpdatedMs = state.lastUpdatedMs,

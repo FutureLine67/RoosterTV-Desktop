@@ -224,6 +224,7 @@ internal data class IptvPersistedState(
     val streamFormat: IptvStreamFormat = IptvStreamFormat.AUTO,
     val searchResultsView: String = "cards",
     val searchPreview: Boolean = true,
+    val bufferSeconds: Int = 60,
     val selectedPlaylistId: String? = null,
     val lastChannelKey: String? = null,
     val lastUpdatedMs: Long = 0L,

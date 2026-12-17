@@ -293,6 +293,18 @@ private fun EditIptvSourceDialog(source: IptvPlaylist, onClose: () -> Unit, onSa
 private fun PlaybackSection(state: IptvUiState) {
     val tokens = MaterialTheme.nuvio
     if (com.nuvio.app.isDesktop) {
+        SettingsHeading("Playback buffer")
+        Text("Target for new streams. Larger buffers use more memory.",
+            style = MaterialTheme.typography.labelSmall, color = tokens.colors.textMuted)
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (seconds in listOf(4, 30, 60, 90, 150)) {
+                IptvModeButton("${seconds}s", selected = state.bufferSeconds == seconds) {
+                    IptvRepository.setBufferSeconds(seconds)
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
         SettingsHeading("Live TV in Search")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             IptvModeButton("Preview first", selected = state.searchPreview) { IptvRepository.setSearchPreview(true) }

@@ -1,0 +1,49 @@
+name: Build RoosterTV Linux
+on:
+  workflow_dispatch:
+  push:
+    branches: [release/roostertv-desktop-*]
+permissions:
+  contents: read
+jobs:
+  deb:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Install desktop build tools
+        run: |
+          chmod +x gradlew scripts/linux/*.sh
+          bash scripts/linux/install-desktop-build-dependencies.sh fakeroot desktop-file-utils
+      - name: Package the desktop client
+        env:
+          BACKEND_KEY: ${{ vars.NUVIO_BACKEND_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$BACKEND_KEY"
+          printf 'NUVIO_SUPABASE_URL=https://roostertv-api.nolanslab.cc\nNUVIO_SUPABASE_ANON_KEY=%s\n' "$BACKEND_KEY" > local.properties
+          ./gradlew :composeApp:packageReleaseDeb -Pcompose.desktop.packaging.checkJdkVendor=false --no-configuration-cache --no-daemon --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx7g -Dfile.encoding=UTF-8' -Pkotlin.compiler.execution.strategy=in-process
+      - name: Verify and launch the packaged app under X11
+        run: |
+          set -euo pipefail
+          deb=(composeApp/build/compose/binaries/main-release/deb/*.deb)
+          test "${#deb[@]}" = 1
+          bash scripts/linux/verify-linux-deb.sh "$deb"
+          test "$(dpkg-deb -f "$deb" Architecture)" = amd64
+          sudo apt-get install -y "./$deb"
+          desktop-file-validate /usr/share/applications/roostertv.desktop
+          test -x /opt/roostertv/bin/RoosterTV
+          xvfb-run -a bash -ec '/opt/roostertv/bin/RoosterTV & pid=$!; sleep 22; kill -0 "$pid"; kill "$pid"'
+          version=$(sed -n 's/^VERSION_NAME=//p' composeApp/Configuration/DesktopVersion.properties)
+          cp "$deb" "RoosterTV-Linux-x86_64-$version.deb"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RoosterTV-Linux-amd64
+          path: RoosterTV-Linux-*.deb
+          if-no-files-found: error

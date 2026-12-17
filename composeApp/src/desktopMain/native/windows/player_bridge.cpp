@@ -900,6 +900,7 @@ public:
     // ClearKey keys for FFmpeg's DASH/MP4/HLS demuxers (see clearKeyLavfOptions), set before
     // initialize() starts the UI thread that reads it. Never logged.
     std::string lavfOptions;
+    int bufferSeconds = 60;
 
     void initialize(
         HWND host,
@@ -1887,6 +1888,9 @@ private:
                 setMpvOptionStringLocked("scale", "spline36");
                 setMpvOptionStringLocked("cscale", "spline36");
             }
+            const auto ahead = std::to_string(bufferSeconds);
+            setMpvOptionStringLocked("cache-secs", ahead.c_str());
+            setMpvOptionStringLocked("demuxer-readahead-secs", ahead.c_str());
             setMpvOptionStringLocked("demuxer-max-bytes", "150MiB");
             setMpvOptionStringLocked("demuxer-max-back-bytes", "50MiB");
             setMpvOptionStringLocked("demuxer-seekable-cache", "yes");
@@ -2582,7 +2586,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_create(
     JNIEnv *env,
-    jobject,
+    jobject bridge,
     jlong hostViewPtr,
     jstring sourceUrl,
     jobjectArray headerLines,
@@ -2624,6 +2628,14 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_create(
 
     auto player = std::make_shared<WindowsMpvWebPlayer>();
     player->lavfOptions = jstringToUtf8(env, lavfOptions);
+    jclass bridgeClass = env->GetObjectClass(bridge);
+    jmethodID bufferMethod = env->GetMethodID(bridgeClass, "playbackBufferSeconds", "()I");
+    if (bufferMethod) {
+        jint target = env->CallIntMethod(bridge, bufferMethod);
+        if (target >= 4 && target <= 150) player->bufferSeconds = target;
+    }
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    env->DeleteLocalRef(bridgeClass);
     try {
         player->initialize(
             hostHwnd,

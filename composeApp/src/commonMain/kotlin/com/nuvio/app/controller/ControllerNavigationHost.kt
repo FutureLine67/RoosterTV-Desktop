@@ -54,7 +54,7 @@ fun ControllerNavigationHost(
         val deferToCompose = when (currentRoute) {
             // Screens instrumented with controllerFocusable are driven by the spatial engine.
             is TabsRoute -> selectedTab in setOf(
-                AppScreenTab.LiveTv, AppScreenTab.Sports, AppScreenTab.OnDemand, AppScreenTab.Calendar,
+                AppScreenTab.LiveTv, AppScreenTab.Local, AppScreenTab.Sports, AppScreenTab.OnDemand, AppScreenTab.Calendar,
             )
             is CatalogRoute, is FolderDetailRoute, is EntityBrowseRoute -> false
             // Details, streams, player and settings leaves rely on Compose focus instead.

@@ -1405,9 +1405,9 @@ compose.desktop {
 
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb, TargetFormat.Rpm, TargetFormat.AppImage)
-            packageName = if (isWindowsHost) "RoosterTV" else "Nuvio"
+            packageName = if (isMacHost) "Nuvio" else "RoosterTV"
             packageVersion = desktopReleasePackageVersion
-            vendor = if (isWindowsHost) "Rooster TV" else "Nuvio Media"
+            vendor = if (isMacHost) "Nuvio Media" else "Rooster TV"
             if (isMacHost) {
                 appResourcesRootDir.set(macosPlayerAppResourcesRoot)
             }
@@ -1468,10 +1468,10 @@ compose.desktop {
             }
             linux {
                 iconFile.set(project.file("src/desktopMain/resources/icons/nuvio-app-icon-transparent.png"))
-                debMaintainer = "contact@nuvio.tv"
+                debMaintainer = "FutureLine67@users.noreply.github.com"
                 appRelease = "1"
                 shortcut = true
-                menuGroup = "Nuvio"
+                menuGroup = "Rooster TV"
                 appCategory = "AudioVideo"
             }
         }
@@ -1490,7 +1490,7 @@ tasks.withType<AbstractJPackageTask>()
 
 val prepareLinuxJpackageResources = tasks.register<Sync>("prepareLinuxJpackageResources") {
     from("src/desktopMain/resources/icons/nuvio-app-icon-transparent.png")
-    rename { "Nuvio.png" }
+    rename { "RoosterTV.png" }
     into(layout.buildDirectory.dir("generated/linux-jpackage-resources"))
 }
 

@@ -8,6 +8,7 @@ enum class AppScreenTab {
     Library,
     Calendar,
     LiveTv,
+    Local,
     Sports,
     OnDemand,
     Settings,
@@ -23,7 +24,7 @@ internal fun AppScreenTab.toNativeNavigationTab(): NativeNavigationTab = when (t
     AppScreenTab.Home -> NativeNavigationTab.Home
     // The native tab bar is the mobile layout; Live TV lives in the desktop shell only.
     AppScreenTab.LiveTv -> NativeNavigationTab.Home
-    AppScreenTab.Sports -> NativeNavigationTab.Home
+    AppScreenTab.Local, AppScreenTab.Sports -> NativeNavigationTab.Home
     AppScreenTab.OnDemand -> NativeNavigationTab.Home
     AppScreenTab.Calendar -> NativeNavigationTab.Home
     AppScreenTab.Search -> NativeNavigationTab.Search

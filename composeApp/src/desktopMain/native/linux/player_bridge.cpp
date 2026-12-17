@@ -1912,7 +1912,7 @@ JNIEXPORT jboolean JNICALL NP(initGtkEarly)(JNIEnv *, jobject) {
 }
 
 JNIEXPORT jlong JNICALL NP(create)(
-    JNIEnv *env, jobject /*thiz*/, jlong hostViewPtr, jstring sourceUrl,
+    JNIEnv *env, jobject bridge, jlong hostViewPtr, jstring sourceUrl,
     jobjectArray headerLines, jstring lavfOptions, jboolean playWhenReady, jlong initialPositionMs,
     jstring controlsPageUrl, jint decoderPriority,
     jboolean /*nvidiaRtxSuperResolutionEnabled*/, jboolean /*nvidiaRtxHdrEnabled*/, jobject eventSink) {
@@ -1955,7 +1955,15 @@ JNIEXPORT jlong JNICALL NP(create)(
     // ClearKey keys for FFmpeg's DASH/MP4/HLS demuxers (see clearKeyLavfOptions). Never logged.
     const std::string lavf = lavfOptions ? jstringToUtf8(env, lavfOptions) : std::string();
 
+    jclass bridgeClass = env->GetObjectClass(bridge);
+    jmethodID method = env->GetMethodID(bridgeClass, "playbackBufferSeconds", "()I");
+    jint seconds = method ? env->CallIntMethod(bridge, method) : 60;
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    env->DeleteLocalRef(bridgeClass);
+    const std::string ahead = std::to_string(seconds >= 4 && seconds <= 150 ? seconds : 60);
     auto configure = [&](mpv_handle *m, const char *gpuCtx, const char *hwdec) {
+        mpv_set_option_string(m, "cache-secs", ahead.c_str());
+        mpv_set_option_string(m, "demuxer-readahead-secs", ahead.c_str());
         // Surface mpv's own diagnostics (drained by the event thread).
         mpv_request_log_messages(m, nuvioDebug() ? "v" : "info");
         // Embed into the host AWT Canvas's X11 window.
