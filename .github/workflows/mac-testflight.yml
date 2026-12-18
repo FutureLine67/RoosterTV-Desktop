@@ -124,7 +124,10 @@ jobs:
           test -d "${apps[0]}"
           mkdir -p "$archive/Products/Applications"
           ditto "${apps[0]}" "$archive/Products/Applications/RoosterTV.app"
-          info="$archive/Products/Applications/RoosterTV.app/Contents/Info.plist"
+          bundle="$archive/Products/Applications/RoosterTV.app"
+          codesign --force --sign - --options runtime --timestamp=none --entitlements scripts/macos/store-entitlements.plist "$bundle"
+          codesign --verify --strict "$bundle"
+          info="$bundle/Contents/Info.plist"
           test "$(plutil -extract CFBundleIdentifier raw "$info")" = "$APP_ID"
           test "$(plutil -extract CFBundleShortVersionString raw "$info")" = "$VERSION"
           test "$(plutil -extract CFBundleVersion raw "$info")" = "$BUILD"
@@ -136,9 +139,9 @@ jobs:
               plistlib.dump(dict(ArchiveVersion=2, CreationDate=datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None),
                                  Name="RoosterTV", SchemeName="RoosterTV", ApplicationProperties=props), f)
           PY
-      - name: Cloud sign and upload restricted build to TestFlight
-        if: inputs.publish && github.ref == 'refs/heads/main'
+      - name: Sign the restricted archive for App Store Connect
         env:
+          DESTINATION: ${{ (inputs.publish && github.ref == 'refs/heads/main') && 'upload' || 'export' }}
           KEY: ${{ secrets.ASC_PRIVATE_KEY }}
           KID: ${{ secrets.ASC_KEY_ID }}
           ISS: ${{ secrets.ASC_ISSUER_ID }}
@@ -163,7 +166,7 @@ jobs:
           python3 - "$dir/export.plist" <<'PY'
           import os, plistlib, sys
           with open(sys.argv[1], 'wb') as f:
-              plistlib.dump(dict(method='app-store-connect',destination='upload',
+              plistlib.dump(dict(method='app-store-connect',destination=os.environ['DESTINATION'],
                   teamID=os.environ['TEAM'].strip(),signingStyle='automatic',
                   manageAppVersionAndBuildNumber=False,uploadSymbols=True),f)
           PY
@@ -171,4 +174,9 @@ jobs:
             -exportPath "$dir/out" -exportOptionsPlist "$dir/export.plist" \
             -allowProvisioningUpdates -authenticationKeyPath "$dir/AuthKey.p8" \
             -authenticationKeyID "$KID" -authenticationKeyIssuerID "$ISS"
-          echo "Uploaded restricted macOS $VERSION ($BUILD) for TestFlight processing." >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$DESTINATION" == export ]]; then
+            find "$dir/out" -maxdepth 1 -type f \( -name '*.ipa' -o -name '*.pkg' \) | grep -q .
+            echo "Exported signed $VERSION ($BUILD)." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Uploaded $VERSION ($BUILD) to App Store Connect." >> "$GITHUB_STEP_SUMMARY"
+          fi
