@@ -214,11 +214,15 @@ internal fun AppGate(
     var switchingProfile by remember { mutableStateOf<NuvioProfile?>(null) }
     var renderedContentReady by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val launchLink by com.nuvio.app.core.deeplink.AppDeepLinkRepository.pendingDeepLink.collectAsStateWithLifecycle()
     var introPending by rememberSaveable {
         mutableStateOf(
-            ownsAppRuntime && (isDesktop || wordmark == launchIcon.wordmarkResource) &&
+            ownsAppRuntime && (!isDesktop || launchLink == null) && (isDesktop || wordmark == launchIcon.wordmarkResource) &&
                 scope.coroutineContext[MotionDurationScale]?.scaleFactor != 0f,
         )
+    }
+    LaunchedEffect(launchLink) {
+        if (isDesktop && launchLink != null) introPending = false
     }
     val externalMainContentReady = if (!renderMainContent && appGateController != null) {
         val ready by appGateController.mainContentReady.collectAsStateWithLifecycle()

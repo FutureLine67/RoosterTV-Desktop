@@ -102,7 +102,7 @@ fun AppUpdaterHost(
     val showBanner = state.showDialog && update != null
 
     Box(modifier = modifier) { content() }
-    if (showBanner && update != null && !showReleaseNotes && !state.showUnknownSourcesDialog) {
+    if (showBanner && update != null && !showReleaseNotes && !state.showInstallPermissionDialog) {
         androidx.compose.ui.window.Dialog(onDismissRequest = controller::dismissDialog) {
             AppUpdateBanner(
                 state = state,
