@@ -1,0 +1,157 @@
+name: Restricted macOS TestFlight
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, release/mac-app-store]
+permissions:
+  contents: read
+concurrency:
+  group: mac-testflight
+  cancel-in-progress: false
+env:
+  APP_ID: com.roostertv
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Apple credentials and app record
+        id: apple
+        env:
+          KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+          KID: ${{ secrets.ASC_KEY_ID }}
+          ISS: ${{ secrets.ASC_ISSUER_ID }}
+          TEAM: ${{ secrets.APPLE_TEAM_ID }}
+        shell: ruby {0}
+        run: |
+          require 'openssl'
+          require 'json'
+          require 'base64'
+          require 'net/http'
+          %w[KEY KID ISS TEAM].each { |n| abort "Missing #{n}" if ENV[n].to_s.strip.empty? }
+          abort 'Check APPLE_TEAM_ID' unless ENV['TEAM'].strip.match?(/\A[A-Z0-9]{10}\z/)
+          def encode(s)
+            Base64.urlsafe_encode64(s, padding: false)
+          end
+          now = Time.now.to_i
+          token = [ {alg:'ES256',kid:ENV['KID'].strip,typ:'JWT'},
+            {iss:ENV['ISS'].strip,iat:now-10,exp:now+300,aud:'appstoreconnect-v1'} ].map { |x| encode(x.to_json) }.join('.')
+          raw = ENV.fetch('KEY').gsub('\\n', "\n").gsub(/[[:space:]\u200B\uFEFF]/,'')
+          payload = raw.sub(/\A-+BEGINPRIVATEKEY-+/,'').sub(/-+ENDPRIVATEKEY-+\z/,'')
+          begin
+            key = OpenSSL::PKey.read(Base64.strict_decode64(payload))
+            raise ArgumentError unless key.is_a?(OpenSSL::PKey::EC) && key.private?
+          rescue OpenSSL::OpenSSLError, ArgumentError
+            abort '::error::Replace ASC_PRIVATE_KEY with the entire original .p8 text, including BEGIN and END lines.'
+          end
+          sig = OpenSSL::ASN1.decode(key.sign('SHA256',token)).value.map { |v| v.value.to_s(2).rjust(32,"\x00".b) }.join
+          headers = {'Authorization'=>"Bearer #{token}.#{encode(sig)}"}
+          def records(resource, filters, headers)
+            uri = URI("https://api.appstoreconnect.apple.com/v1/#{resource}")
+            uri.query = URI.encode_www_form(filters)
+            response = Net::HTTP.get_response(uri, headers)
+            abort "Apple #{resource} check returned HTTP #{response.code}" unless response.code == '200'
+            JSON.parse(response.body).fetch('data')
+          end
+          id = ENV.fetch('APP_ID')
+          apps = records('apps', {'filter[bundleId]' => id}, headers)
+          abort 'Universal app record or SKU mismatch' unless apps.any? { |app| app.dig('attributes','sku') == 'ROOSTERTV-001' }
+          abort 'Missing universal App ID' if records('bundleIds', {'filter[identifier]' => id}, headers).empty?
+          puts 'Universal app record, SKU and identifier verified.'
+  archive:
+    needs: check
+    runs-on: xcode-27
+    timeout-minutes: 120
+    env:
+      MAC_ARCH: arm64
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Fetch the native media libraries for this Mac
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "$MAC_ARCH"
+          native="composeApp/src/desktopMain/native/macos/runtime/$MAC_ARCH"
+          git lfs pull --include="$native/**" --exclude=""
+          lipo "$native/libmpv.2.dylib" -verify_arch "$MAC_ARCH"
+          python3 scripts/check-macos-libmpv.py "$native"
+          chmod +x gradlew
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: |
+            17
+            21
+      - name: Build the Mac App Store distribution
+        env:
+          BACKEND_KEY: ${{ vars.NUVIO_BACKEND_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$BACKEND_KEY"
+          printf 'NUVIO_SUPABASE_URL=https://roostertv-api.nolanslab.cc\nNUVIO_SUPABASE_ANON_KEY=%s\n' "$BACKEND_KEY" > local.properties
+          sed -i '' '/org.gradle.toolchains.foojay-resolver-convention/d' settings.gradle.kts
+          echo "VERSION=1.1.0" >> "$GITHUB_ENV"
+          build=$((1000 + GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))
+          echo "BUILD=$build" >> "$GITHUB_ENV"
+          ./gradlew :composeApp:createReleaseDistributable -ProosterMacAppStore=true -PappleMarketingVersion=1.1.0 "-PappleBuildNumber=$build" "-Pnuvio.macos.arch=$MAC_ARCH" \
+            -Pcompose.desktop.packaging.checkJdkVendor=false --no-configuration-cache \
+            --no-daemon --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx7g -Dfile.encoding=UTF-8' \
+            -Pkotlin.compiler.execution.strategy=in-process
+      - name: Assemble and verify the Mac archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/App.xcarchive"
+          apps=(composeApp/build/compose/binaries/main-release/app/*.app)
+          test "${#apps[@]}" = 1
+          test -d "${apps[0]}"
+          mkdir -p "$archive/Products/Applications"
+          ditto "${apps[0]}" "$archive/Products/Applications/RoosterTV.app"
+          info="$archive/Products/Applications/RoosterTV.app/Contents/Info.plist"
+          test "$(plutil -extract CFBundleIdentifier raw "$info")" = "$APP_ID"
+          test "$(plutil -extract CFBundleShortVersionString raw "$info")" = "$VERSION"
+          test "$(plutil -extract CFBundleVersion raw "$info")" = "$BUILD"
+          python3 - "$archive/Info.plist" <<'PY'
+          import datetime, os, plistlib, sys
+          props = dict(ApplicationPath="Applications/RoosterTV.app", CFBundleIdentifier=os.environ["APP_ID"],
+                       CFBundleShortVersionString=os.environ["VERSION"], CFBundleVersion=os.environ["BUILD"])
+          with open(sys.argv[1], "wb") as f:
+              plistlib.dump(dict(ArchiveVersion=2, CreationDate=datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None),
+                                 Name="RoosterTV", SchemeName="RoosterTV", ApplicationProperties=props), f)
+          PY
+      - name: Cloud sign and upload restricted build to TestFlight
+        if: github.ref == 'refs/heads/main'
+        env:
+          KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+          KID: ${{ secrets.ASC_KEY_ID }}
+          ISS: ${{ secrets.ASC_ISSUER_ID }}
+          TEAM: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          dir=$(mktemp -d "$RUNNER_TEMP/sign.XXXXXXXX")
+          trap 'rm -rf "$dir"' EXIT
+          ruby -ropenssl -rbase64 - "$dir/AuthKey.p8" <<'RUBY'
+          raw = ENV.fetch('KEY').gsub('\\n', "\n").gsub(/[[:space:]\u200B\uFEFF]/,'')
+          payload = raw.sub(/\A-+BEGINPRIVATEKEY-+/,'').sub(/-+ENDPRIVATEKEY-+\z/,'')
+          begin
+            key = OpenSSL::PKey.read(Base64.strict_decode64(payload))
+            raise ArgumentError unless key.is_a?(OpenSSL::PKey::EC) && key.private?
+          rescue OpenSSL::OpenSSLError, ArgumentError
+            abort '::error::Replace ASC_PRIVATE_KEY with the entire original .p8 text, including BEGIN and END lines.'
+          end
+          File.binwrite(ARGV.first, "-----BEGIN PRIVATE KEY-----\n"+Base64.strict_encode64(Base64.strict_decode64(payload)).scan(/.{1,64}/).join("\n")+"\n"+"-----END PRIVATE KEY-----\n")
+          RUBY
+          unset KEY
+          python3 - "$dir/export.plist" <<'PY'
+          import os, plistlib, sys
+          with open(sys.argv[1], 'wb') as f:
+              plistlib.dump(dict(method='app-store-connect',destination='upload',
+                  teamID=os.environ['TEAM'].strip(),signingStyle='automatic',
+                  manageAppVersionAndBuildNumber=False,uploadSymbols=True),f)
+          PY
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/App.xcarchive" \
+            -exportPath "$dir/out" -exportOptionsPlist "$dir/export.plist" \
+            -allowProvisioningUpdates -authenticationKeyPath "$dir/AuthKey.p8" \
+            -authenticationKeyID "$KID" -authenticationKeyIssuerID "$ISS"
+          echo "Uploaded restricted macOS $VERSION ($BUILD) for TestFlight processing." >> "$GITHUB_STEP_SUMMARY"

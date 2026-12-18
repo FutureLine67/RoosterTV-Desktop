@@ -435,6 +435,7 @@ fun localOrEnvProperty(name: String): String? =
         ?.trim()
         ?.takeIf { it.isNotBlank() }
 
+val macAppStore = providers.gradleProperty("roosterMacAppStore").orNull == "true"
 val macosSigningIdentity = localOrEnvProperty("NUVIO_MACOS_SIGNING_IDENTITY")
 val macosNotaryAppleId = localOrEnvProperty("NUVIO_MACOS_NOTARY_APPLE_ID")
 val macosNotaryTeamId = localOrEnvProperty("NUVIO_MACOS_NOTARY_TEAM_ID")
@@ -1392,6 +1393,7 @@ kotlin {
             }
         }
         val desktopMain by getting {
+            kotlin.srcDir(if (macAppStore) "src/macAppStore/kotlin" else "src/desktopFull/kotlin")
             kotlin.srcDir("src/jvmSharedMain/kotlin")
             kotlin.srcDir(fullPluginSourceDir)
             kotlin.srcDir(fullTrailerSourceDir)
@@ -1535,7 +1537,8 @@ compose.desktop {
         )
 
         nativeDistributions {
-            targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb, TargetFormat.Rpm, TargetFormat.AppImage)
+            if (macAppStore) targetFormats(TargetFormat.Pkg)
+            else targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb, TargetFormat.Rpm, TargetFormat.AppImage)
             packageName = "RoosterTV"
             packageVersion = desktopReleasePackageVersion
             vendor = "Rooster TV"
@@ -1554,7 +1557,13 @@ compose.desktop {
                 "jdk.unsupported",
             )
             macOS {
-                bundleID = "cc.nolanslab.roostertv.desktop"
+                bundleID = if (macAppStore) "com.roostertv" else "cc.nolanslab.roostertv.desktop"
+                if (macAppStore) {
+                    appStore = true
+                    appCategory = "public.app-category.entertainment"
+                    packageVersion = providers.gradleProperty("appleMarketingVersion").get()
+                    packageBuildVersion = providers.gradleProperty("appleBuildNumber").get()
+                }
                 iconFile.set(project.file("src/desktopMain/resources/icons/rooster-app-icon-transparent.icns"))
                 infoPlist {
                     extraKeysRawXml = """
@@ -1562,11 +1571,11 @@ compose.desktop {
                         <array>
                             <dict>
                                 <key>CFBundleURLName</key>
-                                <string>cc.nolanslab.roostertv.desktop</string>
+                                <string>${bundleID}</string>
                                 <key>CFBundleURLSchemes</key>
                                 <array>
                                     <string>nuvio</string>
-                                    <string>stremio</string>
+                                    ${if (macAppStore) "" else "<string>stremio</string>"}
                                 </array>
                             </dict>
                         </array>

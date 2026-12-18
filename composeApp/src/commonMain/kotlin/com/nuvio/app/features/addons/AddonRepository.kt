@@ -1,5 +1,6 @@
 package com.nuvio.app.features.addons
 
+import com.nuvio.app.core.build.AppFeaturePolicy
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.auth.AuthState
@@ -59,6 +60,7 @@ internal fun shouldPushAddonsToServer(authState: AuthState): Boolean =
     authState is AuthState.Authenticated && !authState.isAnonymous
 
 object AddonRepository {
+    private const val SUBTITLE_MANIFEST = "https://opensubtitles-v3.strem.io/manifest.json"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val log = Logger.withTag("AddonRepository")
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -77,7 +79,7 @@ object AddonRepository {
         currentProfileId = effectiveProfileId
         log.d { "initialize() — loading local addons for profile $currentProfileId" }
 
-        val storedUrls = dedupeManifestUrls(AddonStorage.loadInstalledAddonUrls(currentProfileId))
+        val storedUrls = if (AppFeaturePolicy.sourceLibraryOnly) listOf(SUBTITLE_MANIFEST) else dedupeManifestUrls(AddonStorage.loadInstalledAddonUrls(currentProfileId))
         val enabledByUrl = loadLocalEnabledStates()
         log.d { "initialize() — local addon count: ${storedUrls.size}" }
         if (storedUrls.isEmpty()) return
@@ -120,6 +122,7 @@ object AddonRepository {
     }
 
     suspend fun pullFromServer(profileId: Int) {
+        if (AppFeaturePolicy.sourceLibraryOnly) return initialize()
         currentProfileId = resolveEffectiveProfileId(profileId)
         log.i { "pullFromServer() — profileId=$profileId, initialized=$initialized" }
         runCatching {
@@ -190,6 +193,7 @@ object AddonRepository {
     }
 
     suspend fun installWithTrackingConsent(manifest: AddonManifest): AddAddonResult {
+        if (AppFeaturePolicy.sourceLibraryOnly) return AddAddonResult.Error("Custom add-ons are unavailable in this edition.")
         _pendingTrackingConsent.value = null
         if (isUsingPrimaryAddonsFromSecondaryProfile()) {
             return AddAddonResult.Error(getString(Res.string.profile_primary_addons_required))
@@ -201,6 +205,7 @@ object AddonRepository {
     }
 
     suspend fun addAddon(rawUrl: String): AddAddonResult {
+        if (AppFeaturePolicy.sourceLibraryOnly) return AddAddonResult.Error("Custom add-ons are unavailable in this edition.")
         if (isUsingPrimaryAddonsFromSecondaryProfile()) {
             return AddAddonResult.Error(getString(Res.string.profile_primary_addons_required))
         }
@@ -326,6 +331,7 @@ object AddonRepository {
         manifestUrl: String,
         forceRefresh: Boolean = false,
     ) {
+        if (AppFeaturePolicy.sourceLibraryOnly && manifestUrl != SUBTITLE_MANIFEST) return
         val refreshJob = scope.launch(start = CoroutineStart.LAZY) {
             val context = currentCoroutineContext()
             val job = context.job
@@ -373,6 +379,7 @@ object AddonRepository {
     }
 
     private fun pushToServer() {
+        if (AppFeaturePolicy.sourceLibraryOnly) return
         if (isUsingPrimaryAddonsFromSecondaryProfile()) return
         if (!shouldPushAddonsToServer(AuthRepository.state.value)) {
             log.d { "pushToServer() — skipped: registered authenticated session required" }
