@@ -179,4 +179,5 @@ jobs:
             echo "Exported signed $VERSION ($BUILD)." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "Uploaded $VERSION ($BUILD) to App Store Connect." >> "$GITHUB_STEP_SUMMARY"
+            ruby .github/scripts/apple-build-status.rb "$dir/AuthKey.p8" "macOS"
           fi
