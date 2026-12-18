@@ -181,8 +181,17 @@ jobs:
             -authenticationKeyID "$KID" -authenticationKeyIssuerID "$ISS"
           if [[ "$DESTINATION" == export ]]; then
             python3 .github/scripts/verify-apple-export.py "$dir/out" "macOS"
+            mkdir -p "$RUNNER_TEMP/verified-export"
+            cp "$dir/out/"*.pkg "$RUNNER_TEMP/verified-export/"
             echo "Exported signed $VERSION ($BUILD)." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "Uploaded $VERSION ($BUILD) to App Store Connect." >> "$GITHUB_STEP_SUMMARY"
             ruby .github/scripts/apple-build-status.rb "$dir/AuthKey.p8" "macOS"
           fi
+      - name: Retain verified signed package
+        uses: actions/upload-artifact@v4
+        with:
+          name: RoosterTV-macOS-restricted-signed
+          path: ${{ runner.temp }}/verified-export/*.pkg
+          if-no-files-found: ignore
+          retention-days: 7
