@@ -8,7 +8,7 @@
     Bring your own sources. Rooster TV turns them into a library with artwork, ratings, subtitles, and your place saved on every screen.
   </p>
 
-  [Website](https://roostertv.nolanslab.cc) · [Releases](https://github.com/FutureLine67/RoosterTV-Desktop/releases)
+  [Website](https://roostertv.app) · [Releases](https://github.com/FutureLine67/RoosterTV-Desktop/releases)
 
 </div>
 
@@ -20,11 +20,11 @@ Expect breaking changes with every update. Features, settings, stored data, and 
 
 ## Get Rooster TV
 
-Use the [RoosterTV downloads page](https://roostertv.nolanslab.cc/downloads) or [GitHub releases](https://github.com/FutureLine67/RoosterTV-Desktop/releases).
+Use the [RoosterTV downloads page](https://roostertv.app/downloads) or [GitHub releases](https://github.com/FutureLine67/RoosterTV-Desktop/releases).
 
-- [Windows x64 MSI](https://roostertv.nolanslab.cc/downloads/windows/latest)
-- [macOS for Apple silicon](https://roostertv.nolanslab.cc/downloads/macos/latest) or [macOS for Intel](https://roostertv.nolanslab.cc/downloads/macos/intel)
-- [Linux amd64 DEB](https://roostertv.nolanslab.cc/downloads/linux/latest)
+- [Windows x64 MSI](https://roostertv.app/downloads/windows/latest)
+- [macOS for Apple silicon](https://roostertv.app/downloads/macos/latest) or [macOS for Intel](https://roostertv.app/downloads/macos/intel)
+- [Linux amd64 DEB](https://roostertv.app/downloads/linux/latest)
 
 On a Mac, check **Apple menu → About This Mac** to identify your chip or processor. Open the matching DMG and drag RoosterTV to Applications. The initial Mac preview has no Developer ID signature or Apple notarization. macOS may block it from opening.
 
@@ -98,4 +98,4 @@ This repository is the IPTV build of Nuvio Desktop for Windows, macOS and Linux.
 - playback through the normal Nuvio player, with a live TS/HLS format option and the M3U user agent forwarded
 - settings for sources, guides, hidden groups/channels and a clipboard backup of the setup
 
-Only the IPTV overlay lives in `features/iptv`; the rest stays upstream, so a new Nuvio Desktop release is merged in and the overlay re-checked. Accounts, profiles, sync and Live TV sync use the Rooster TV backend at `https://roostertv-api.nolanslab.cc`. The in-app updater points at this fork's releases, not upstream Nuvio. See [PORT_PLAN.md](PORT_PLAN.md) for the touch points and the update checklist.
+Only the IPTV overlay lives in `features/iptv`; the rest stays upstream, so a new Nuvio Desktop release is merged in and the overlay re-checked. Accounts, profiles, sync and Live TV sync use the Rooster TV backend at `https://api.roostertv.app`. The in-app updater points at this fork's releases, not upstream Nuvio. See [PORT_PLAN.md](PORT_PLAN.md) for the touch points and the update checklist.

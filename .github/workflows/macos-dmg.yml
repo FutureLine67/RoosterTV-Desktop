@@ -47,7 +47,7 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$BACKEND_KEY"
-          printf 'NUVIO_SUPABASE_URL=https://roostertv-api.nolanslab.cc\nNUVIO_SUPABASE_ANON_KEY=%s\n' "$BACKEND_KEY" > local.properties
+          printf 'NUVIO_SUPABASE_URL=https://api.roostertv.app\nNUVIO_SUPABASE_ANON_KEY=%s\n' "$BACKEND_KEY" > local.properties
           sed -i '' '/org.gradle.toolchains.foojay-resolver-convention/d' settings.gradle.kts
           ./gradlew :composeApp:packageReleaseDmg "-Pnuvio.macos.arch=$MAC_ARCH" \
             -Pcompose.desktop.packaging.checkJdkVendor=false --no-configuration-cache \

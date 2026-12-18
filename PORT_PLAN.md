@@ -34,7 +34,7 @@ A **Live TV** tab next to Home, sourced only from the user's own providers:
 - **Separate desktop app**: the installer is `RoosterTV` with its own upgrade ID, menu group and
   window title, and the app data lives in `RoosterTV`, so installing it never replaces or shares
   the real Nuvio Desktop setup. Windows, macOS and Linux use the same product name.
-- **Backend**: the app signs in to the Rooster TV backend at `https://roostertv-api.nolanslab.cc`,
+- **Backend**: the app signs in to the Rooster TV backend at `https://api.roostertv.app`,
   set with `NUVIO_SUPABASE_URL` and `NUVIO_SUPABASE_ANON_KEY` in `local.properties`.
 - **Updates**: the in-app updater looks at this fork's `FutureLine67/roostertv` releases instead
   of upstream Nuvio, so installing this build never offers the upstream app. Until that
