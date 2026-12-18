@@ -1,0 +1,51 @@
+name: Verify restricted media details
+on:
+  push:
+    branches: [fix/restricted-detail-availability]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  details:
+    runs-on: xcode-27
+    timeout-minutes: 65
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        restricted: [true, false]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: |
+            17
+            21
+      - name: Prepare Mac test dependencies
+        run: |
+          set -euo pipefail
+          git lfs pull --include="composeApp/src/desktopMain/native/macos/runtime/arm64/**" --exclude=""
+          chmod +x gradlew
+          sed -i '' '/org.gradle.toolchains.foojay-resolver-convention/d' settings.gradle.kts
+      - name: Test availability through repositories and file inventory
+        env:
+          NUVIO_SUPABASE_URL: https://api.roostertv.app
+          NUVIO_SUPABASE_ANON_KEY: ${{ vars.NUVIO_BACKEND_KEY }}
+        run: |
+          set -euo pipefail
+          ./gradlew :composeApp:desktopTest -ProosterMacAppStore=${{ matrix.restricted }} \
+            --tests '*RestrictedMetaDetailsTest' --tests '*SourceAvailabilityTest' \
+            --tests '*LibraryServerContentTest' --tests '*ImportedMediaAvailabilityTest' \
+            --no-configuration-cache --no-daemon --max-workers=2 \
+            '-Dorg.gradle.jvmargs=-Xmx7g -Dfile.encoding=UTF-8' -Pkotlin.compiler.execution.strategy=in-process
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: media-details-tests-restricted-${{ matrix.restricted }}
+          path: |
+            composeApp/build/test-results/desktopTest/
+            composeApp/build/reports/tests/desktopTest/
+          retention-days: 7
