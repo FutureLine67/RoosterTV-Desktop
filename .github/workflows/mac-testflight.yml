@@ -110,7 +110,7 @@ jobs:
           echo "VERSION=1.1.0" >> "$GITHUB_ENV"
           build=$((1000 + GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))
           echo "BUILD=$build" >> "$GITHUB_ENV"
-          ./gradlew :composeApp:desktopTest --tests '*ImportedMediaAvailabilityTest' :composeApp:createReleaseDistributable -ProosterMacAppStore=true -PappleMarketingVersion=1.1.0 "-PappleBuildNumber=$build" "-Pnuvio.macos.arch=$MAC_ARCH" \
+          ./gradlew :composeApp:desktopTest --tests '*RestrictedMetaDetailsTest' --tests '*RestrictedDownloadAvailabilityTest' --tests '*SourceAvailabilityTest' --tests '*LibraryServerContentTest' --tests '*ImportedMediaAvailabilityTest' :composeApp:createReleaseDistributable -ProosterMacAppStore=true -PappleMarketingVersion=1.1.0 "-PappleBuildNumber=$build" "-Pnuvio.macos.arch=$MAC_ARCH" \
             -Pcompose.desktop.packaging.checkJdkVendor=false --no-configuration-cache \
             --no-daemon --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx7g -Dfile.encoding=UTF-8' \
             -Pkotlin.compiler.execution.strategy=in-process

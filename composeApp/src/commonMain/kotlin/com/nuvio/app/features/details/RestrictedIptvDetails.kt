@@ -1,5 +1,6 @@
 package com.nuvio.app.features.details
 
+import com.nuvio.app.features.home.MetaPreview
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -10,6 +11,7 @@ import com.nuvio.app.features.iptv.IptvVodSource
 import com.nuvio.app.features.iptv.OnDemandStreams
 import com.nuvio.app.features.iptv.providerDirectUrl
 import com.nuvio.app.features.iptv.providerVodCategoryAllowed
+import com.nuvio.app.features.tmdb.TmdbService
 import com.nuvio.app.features.tmdb.TmdbMetadataService
 import com.nuvio.app.features.tmdb.TmdbSettingsRepository
 import kotlinx.coroutines.CancellationException
@@ -27,7 +29,7 @@ internal fun observeRestrictedIptvScope(): List<Any?> {
     return listOf(state.playlists, state.vodItems, state.vodCategories, state.hiddenGroups)
 }
 
-internal suspend fun restrictedIptvDetails(type: String, id: String): List<MetaDetails> {
+internal suspend fun restrictedIptvDetails(type: String, id: String, hint: MetaPreview? = null): List<MetaDetails> {
     IptvRepository.ensureLoaded()
     val state = IptvRepository.uiState.value
     val playlists = state.playlists.filter { it.enabled && it.importVod }.associateBy { it.id }
@@ -35,15 +37,22 @@ internal suspend fun restrictedIptvDetails(type: String, id: String): List<MetaD
     val kind = if (type == "movie") IptvVodKind.MOVIE else IptvVodKind.SERIES
     val categories = state.vodCategories.associateBy { "${it.playlistId}|${it.id}" }
     val direct = id.removePrefix("iptv:").takeIf { id.startsWith("iptv:") }
-    // Metadata is used only to match this requested id against configured providers.
-    // Its catalog, episode list, and recommendations are never displayed here.
-    val lookup = if (direct == null) withTimeoutOrNull(8_000) {
-        TmdbMetadataService.fetchStandaloneMeta(type, id, TmdbSettingsRepository.snapshot())
-    } else null
-    val candidates = state.vodItems.filter { item ->
+    val allowed = state.vodItems.filter { item ->
         item.source == IptvVodSource.PROVIDER && item.kind == kind && item.playlistId in playlists &&
-            providerVodCategoryAllowed(categories, item) &&
-            (if (direct != null) item.key == direct else lookup?.let { OnDemandStreams.matches(it, item) } == true)
+            providerVodCategoryAllowed(categories, item)
+    }
+    if (allowed.isEmpty()) return emptyList()
+    val identity = MetaDetails(id, type, hint?.name.orEmpty(), releaseInfo = hint?.releaseInfo)
+    var candidates = allowed.filter { item ->
+        if (direct != null) item.key == direct else OnDemandStreams.matches(identity, item)
+    }
+    if (candidates.isEmpty() && direct == null) {
+        // Metadata only identifies this requested title within configured provider inventory.
+        val lookup = withTimeoutOrNull(8_000) {
+            val tmdbId = TmdbService.ensureTmdbId(id, type) ?: return@withTimeoutOrNull null
+            TmdbMetadataService.fetchStandaloneMeta(type, "tmdb:$tmdbId", TmdbSettingsRepository.snapshot())
+        }
+        if (lookup != null) candidates = allowed.filter { OnDemandStreams.matches(lookup, it) }
     }
     return candidates.mapNotNull { item ->
         val playlist = playlists.getValue(item.playlistId)
