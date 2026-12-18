@@ -84,6 +84,8 @@ jobs:
           repository: FutureLine67/RoosterTV-Desktop
           ref: ${{ inputs.desktop_ref || github.sha }}
           persist-credentials: false
+      - name: Configure restricted RoosterTV service domains
+        run: python3 .github/scripts/restricted-domains.py
       - name: Fetch the native media libraries for this Mac
         run: |
           set -euo pipefail
@@ -105,7 +107,7 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$BACKEND_KEY"
-          printf 'NUVIO_SUPABASE_URL=https://roostertv-api.nolanslab.cc\nNUVIO_SUPABASE_ANON_KEY=%s\n' "$BACKEND_KEY" > local.properties
+          printf 'NUVIO_SUPABASE_URL=https://api.roostertv.app\nNUVIO_SUPABASE_ANON_KEY=%s\n' "$BACKEND_KEY" > local.properties
           sed -i '' '/org.gradle.toolchains.foojay-resolver-convention/d' settings.gradle.kts
           echo "VERSION=1.1.0" >> "$GITHUB_ENV"
           build=$((1000 + GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))
@@ -139,6 +141,12 @@ jobs:
               plistlib.dump(dict(ArchiveVersion=2, CreationDate=datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None),
                                  Name="RoosterTV", SchemeName="RoosterTV", ApplicationProperties=props), f)
           PY
+      - name: Verify migrated release services
+        if: inputs.publish && github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --max-time 30 https://roostertv.app/ | grep -i RoosterTV > /dev/null
+          curl --fail --silent --show-error --max-time 30 https://api.roostertv.app/auth/v1/health | python3 -c 'import json,sys; assert json.load(sys.stdin).get("version")'
       - name: Sign the restricted archive for App Store Connect
         env:
           DESTINATION: ${{ (inputs.publish && github.ref == 'refs/heads/main') && 'upload' || 'export' }}
