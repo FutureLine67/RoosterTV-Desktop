@@ -36,7 +36,7 @@ jobs:
           NUVIO_SUPABASE_ANON_KEY: ${{ vars.NUVIO_BACKEND_KEY }}
         run: |
           set -euo pipefail
-          ./gradlew :composeApp:desktopTest -ProosterMacAppStore=${{ matrix.restricted }} \
+          ./gradlew :composeApp:desktopTest -ProosterMacAppStore=${{ matrix.restricted }} -PappleMarketingVersion=1.1.0 -PappleBuildNumber=20261218 \
             --tests '*RestrictedMetaDetailsTest' --tests '*SourceAvailabilityTest' \
             --tests '*LibraryServerContentTest' --tests '*ImportedMediaAvailabilityTest' \
             --no-configuration-cache --no-daemon --max-workers=2 \
