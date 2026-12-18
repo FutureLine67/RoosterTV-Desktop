@@ -37,6 +37,10 @@ object StreamsRepository {
 
     private var activeJob: Job? = null
     private var activeRequestKey: String? = null
+    @kotlin.concurrent.Volatile private var restrictedSourceScope: List<Any?>? = null
+
+    internal fun sourcesAreCurrent(): Boolean = !AppFeaturePolicy.sourceLibraryOnly ||
+        restrictedSourceScope == com.nuvio.app.features.details.restrictedMediaScope()
     private var deferredBadges: DeferredStreamBadges? = null
 
     init {
@@ -103,7 +107,7 @@ object StreamsRepository {
         val requestKey = "$requestToken::pluginsGrouped=${pluginUiState.groupStreamsByRepository}::sources=${sourceRevision(pluginUiState, parentMetaId)}"
         val currentState = _uiState.value
         if (
-            !forceRefresh &&
+            !AppFeaturePolicy.sourceLibraryOnly && !forceRefresh &&
             activeRequestKey == requestKey &&
             (currentState.groups.isNotEmpty() || currentState.emptyStateReason != null || currentState.isAnyLoading)
         ) {
@@ -113,6 +117,8 @@ object StreamsRepository {
             return
         }
 
+        restrictedSourceScope = if (AppFeaturePolicy.sourceLibraryOnly)
+            com.nuvio.app.features.details.restrictedMediaScope() else null
         activeRequestKey = requestKey
         activeJob?.cancel()
         deferredBadges?.cancel()
@@ -319,6 +325,7 @@ object StreamsRepository {
                 )
 
             fun settleAutoPlay(evaluation: StreamAutoPlayEvaluation) {
+                if (!sourcesAreCurrent()) return
                 if (autoSelectTriggered) return
                 autoSelectTriggered = true
                 _uiState.update { current ->
@@ -475,6 +482,7 @@ object StreamsRepository {
                 targets = searchTargets,
                 forceRefresh = forceRefresh,
             ).collect { completion ->
+                if (activeRequestKey != requestKey || !sourcesAreCurrent()) return@collect
                 when (completion) {
                     is StreamLoadCompletion.Addon -> {
                         val result = completion.group
@@ -628,6 +636,7 @@ object StreamsRepository {
     }
 
     fun clear() {
+        restrictedSourceScope = null
         PluginRepository.setLocalPluginSearchPaused(true)
         activeJob?.cancel()
         activeJob = null

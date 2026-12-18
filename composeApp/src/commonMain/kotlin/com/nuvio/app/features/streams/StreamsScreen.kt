@@ -1,5 +1,7 @@
 package com.nuvio.app.features.streams
 
+import com.nuvio.app.core.ui.ScreenActivityEffect
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -157,7 +159,10 @@ fun StreamsScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val uiState by StreamsRepository.uiState.collectAsStateWithLifecycle()
+    val storedRepositoryState by StreamsRepository.uiState.collectAsStateWithLifecycle()
+    val restrictedSourceScope = com.nuvio.app.features.details.observeRestrictedMediaScope()
+    val uiState = if (AppFeaturePolicy.sourceLibraryOnly && !StreamsRepository.sourcesAreCurrent())
+        StreamsUiState(isAnyLoading = true) else storedRepositoryState
     val streamDisplaySettings by remember {
         StreamBadgeSettingsRepository.ensureLoaded()
         StreamBadgeSettingsRepository.uiState
@@ -216,7 +221,8 @@ fun StreamsScreen(
     val effectiveResumePositionMs = resumeState.positionMs
     val effectiveResumeProgressFraction = resumeState.progressFraction
 
-    LaunchedEffect(type, videoId, seasonNumber, episodeNumber, manualSelection) {
+    ScreenActivityEffect(type, videoId, seasonNumber, episodeNumber, manualSelection, restrictedSourceScope) { active ->
+        if (!active) return@ScreenActivityEffect
         StreamsRepository.load(
             type = type,
             videoId = videoId,
