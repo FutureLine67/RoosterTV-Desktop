@@ -1,5 +1,7 @@
 package com.nuvio.app.features.search
 
+import nuvio.composeapp.generated.resources.restricted_source_setup
+import com.nuvio.app.core.build.AppFeaturePolicy
 import androidx.compose.ui.input.key.*
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
@@ -632,7 +634,7 @@ private fun SearchEmptyStateCard(
     when (reason) {
         SearchEmptyStateReason.NoActiveAddons -> {
             title = stringResource(Res.string.home_empty_no_sources_title)
-            message = stringResource(Res.string.search_empty_no_sources_message)
+            message = stringResource(if (AppFeaturePolicy.sourceLibraryOnly) Res.string.restricted_source_setup else Res.string.search_empty_no_sources_message)
         }
 
         SearchEmptyStateReason.NoSearchCatalogs -> {
