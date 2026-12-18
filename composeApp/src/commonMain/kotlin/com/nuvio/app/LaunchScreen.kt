@@ -89,7 +89,7 @@ internal fun LaunchScreen(
 @Composable
 private fun LoadingContent(playIntro: Boolean, onIntroFinished: () -> Unit) {
     val initialLaunch = remember { playIntro }
-    val wordmarkHeight = 49.dp
+    val wordmarkHeight = if (isDesktop && initialLaunch) roosterLaunchSize else 49.dp
     val indicatorSize = NuvioTokens.Space.s40
     val indicatorState = remember { MutableTransitionState(false) }
     indicatorState.targetState = !playIntro

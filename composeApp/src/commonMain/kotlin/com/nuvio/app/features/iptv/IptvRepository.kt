@@ -801,15 +801,17 @@ internal object IptvRepository {
     }
 
     fun refreshAll(silent: Boolean = false) {
-        if (_state.value.vodstackSources.isNotEmpty()) loadVodStack(_state.value.vodstackSources)
         if (refreshJob?.isActive == true) {
             // A source was added or a setup restored while the startup refresh ran; run once
             // more when it finishes instead of silently dropping the change.
             refreshQueued = true
             return
         }
-        val playlists = _state.value.playlists.filter { it.enabled }
+        val before = _state.value
+        val loadedIds = before.channels.mapTo(mutableSetOf()) { it.playlistId }
+        val playlists = before.playlists.filter { it.enabled }.sortedBy { it.id in loadedIds }
         if (playlists.isEmpty()) {
+            if (before.vodstackSources.isNotEmpty()) loadVodStack(before.vodstackSources)
             if (!silent) {
                 _state.update { it.copy(status = "Add an Xtream login or an M3U playlist first.") }
             }
@@ -893,11 +895,15 @@ internal object IptvRepository {
             }
             persist()
             persistCatalog()
-            refreshGuides()
             refreshJob = null
             if (refreshQueued) {
                 refreshQueued = false
                 refreshAll(silent = true)
+            } else {
+                // Prioritize new playlists before starting lower priority metadata refreshes.
+                refreshGuides()
+                val sources = _state.value.vodstackSources
+                if (sources.isNotEmpty()) loadVodStack(sources)
             }
         }
     }

@@ -24,15 +24,17 @@ from pathlib import Path
 app, bridge = map(Path, sys.argv[1:])
 ctypes.CDLL(str(bridge))
 ctypes.CDLL(str(bridge.with_name("libnuvio_engine.dylib")))
-intro = Path("composeApp/src/desktopMain/resources/brand/rooster-tv-opening.mp4")
+intro = Path("composeApp/src/commonMain/composeResources/drawable/rooster_sheet.png")
+assert intro.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
 for jar in app.rglob("*.jar"):
     with zipfile.ZipFile(jar) as z:
-        if "brand/"+intro.name in z.namelist():
-            assert z.read("brand/"+intro.name) == intro.read_bytes()
-            print("Verified RoosterTV opening video and macOS player libraries")
+        name = next((entry for entry in z.namelist() if entry.endswith("/drawable/" + intro.name)), None)
+        if name:
+            assert z.read(name) == intro.read_bytes()
+            print("Verified RoosterTV opening sprite sheet and macOS player libraries")
             break
 else:
-    raise SystemExit("Opening video missing")
+    raise SystemExit("Opening sprite sheet missing")
 PY
 "$exe" >"$RUNNER_TEMP/rooster-start.log" 2>&1 &
 pid=$!

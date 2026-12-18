@@ -99,6 +99,17 @@ internal fun IptvSettingsOverlay(state: IptvUiState, onClose: () -> Unit) {
                         onDismiss = IptvRepository::clearError,
                     )
                 }
+                if (state.refreshing && state.channels.isEmpty() && state.vodItems.isEmpty()) {
+                    Column(
+                        Modifier.fillMaxSize(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+                    ) {
+                        Text("Importing IPTV", style = MaterialTheme.typography.headlineSmall)
+                        Text("You can close settings while your playlists load.")
+                    }
+                    return@Column
+                }
                 Column(
                     modifier = Modifier
                         .fillMaxSize()

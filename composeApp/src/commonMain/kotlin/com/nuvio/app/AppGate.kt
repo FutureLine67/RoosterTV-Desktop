@@ -216,7 +216,7 @@ internal fun AppGate(
     val scope = rememberCoroutineScope()
     var introPending by rememberSaveable {
         mutableStateOf(
-            ownsAppRuntime && wordmark == launchIcon.wordmarkResource &&
+            ownsAppRuntime && (isDesktop || wordmark == launchIcon.wordmarkResource) &&
                 scope.coroutineContext[MotionDurationScale]?.scaleFactor != 0f,
         )
     }

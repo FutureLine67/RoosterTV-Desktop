@@ -20,7 +20,7 @@ jobs:
       - name: Install desktop build tools
         run: |
           chmod +x gradlew scripts/linux/*.sh
-          bash scripts/linux/install-desktop-build-dependencies.sh fakeroot desktop-file-utils
+          bash scripts/linux/install-desktop-build-dependencies.sh fakeroot desktop-file-utils xvfb xauth
       - name: Run source, release selection, player and sports checks
         env:
           BACKEND_KEY: ${{ vars.NUVIO_BACKEND_KEY }}
@@ -30,7 +30,7 @@ jobs:
           printf 'NUVIO_SUPABASE_URL=https://roostertv-api.nolanslab.cc\nNUVIO_SUPABASE_ANON_KEY=%s\n' "$BACKEND_KEY" > local.properties
           # Both required JDKs are installed above, so no resolver download is needed.
           sed -i '/org.gradle.toolchains.foojay-resolver-convention/d' settings.gradle.kts
-          ./gradlew :composeApp:desktopTest --no-configuration-cache --no-daemon --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx7g -Dfile.encoding=UTF-8' -Pkotlin.compiler.execution.strategy=in-process \
+          xvfb-run -a ./gradlew :composeApp:desktopTest --no-configuration-cache --no-daemon --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx7g -Dfile.encoding=UTF-8' -Pkotlin.compiler.execution.strategy=in-process \
             --tests '*.SourceAvailabilityTest' \
             --tests '*.SourceSetupWriteTest' \
             --tests '*.LiveChannelStartupTest' \
@@ -40,4 +40,6 @@ jobs:
             --tests '*.PlayerBackReleaseGuardTest' \
             --tests '*.PlayerExitOrderingTest' \
             --tests '*.PlayerScreenRuntimeStateTest' \
+            --tests '*.ProfilePhotoTest' \
+            --tests '*.LaunchAnimationTest' \
             --tests '*.WindowsSportsRowsTest'
