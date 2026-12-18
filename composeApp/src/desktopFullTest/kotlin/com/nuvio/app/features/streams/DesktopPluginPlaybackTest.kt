@@ -26,7 +26,8 @@ import kotlin.test.assertTrue
 class DesktopPluginPlaybackTest {
     @Test
     fun pluginOnDemandAndEmbeddedSourcesCoexistAndDecodeWithHeaders() = runBlocking {
-        assumeTrue(System.getProperty("os.name").startsWith("Windows"))
+        val host = System.getProperty("os.name")
+        assumeTrue(host.startsWith("Windows") || host.startsWith("Mac"))
         val movie = listOf(File("src/androidHostTest/resources/autosync/video_tx3g.mp4"),
             File("composeApp/src/androidHostTest/resources/autosync/video_tx3g.mp4")).first(File::isFile).readBytes()
         val requests = AtomicInteger()
@@ -116,7 +117,8 @@ class DesktopPluginPlaybackTest {
 
     private fun decode(url: String, headers: Map<String, String>) {
         NativePlayerBridge.ensureLoaded()
-        val dll = requireNotNull(NativePlayerBridge.nativeLibraryDirectory).resolve("libmpv-2.dll")
+        val name = if (System.getProperty("os.name").startsWith("Mac")) "libmpv.2.dylib" else "libmpv-2.dll"
+        val dll = requireNotNull(NativePlayerBridge.nativeLibraryDirectory).resolve(name)
         val mpv = Native.load(dll.absolutePath, Mpv::class.java)
         val handle = requireNotNull(mpv.mpv_create())
         try {
