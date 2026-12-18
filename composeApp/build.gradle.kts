@@ -1395,7 +1395,7 @@ kotlin {
         val desktopMain by getting {
             kotlin.srcDir(if (macAppStore) "src/macAppStore/kotlin" else "src/desktopFull/kotlin")
             kotlin.srcDir("src/jvmSharedMain/kotlin")
-            kotlin.srcDir(fullPluginSourceDir)
+            if (!macAppStore) kotlin.srcDir(fullPluginSourceDir)
             kotlin.srcDir(fullTrailerSourceDir)
             kotlin.srcDir(
                 if (isWindowsHost) {
@@ -1414,7 +1414,7 @@ kotlin {
                 implementation(libs.ktor.client.cio)
                 implementation("com.google.re2j:re2j:1.8")
                 implementation("com.squareup.okhttp3:okhttp:4.12.0")
-                implementation(libs.quickjs.kt)
+                if (!macAppStore) implementation(libs.quickjs.kt)
                 implementation(libs.ksoup)
                 implementation(libs.sentry.jvm)
                 implementation(libs.jna)
@@ -1483,6 +1483,7 @@ kotlin {
             implementation(libs.reorderable)
         }
         val desktopTest by getting {
+            if (!macAppStore) kotlin.srcDir("src/desktopFullTest/kotlin")
             dependencies {
                 implementation(compose.desktop.uiTestJUnit4)
             }
