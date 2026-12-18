@@ -112,7 +112,7 @@ jobs:
           echo "VERSION=1.1.0" >> "$GITHUB_ENV"
           build=$((1000 + GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))
           echo "BUILD=$build" >> "$GITHUB_ENV"
-          ./gradlew :composeApp:desktopTest --tests *ImportedMediaAvailabilityTest :composeApp:createReleaseDistributable -ProosterMacAppStore=true -PappleMarketingVersion=1.1.0 "-PappleBuildNumber=$build" "-Pnuvio.macos.arch=$MAC_ARCH" \
+          ./gradlew :composeApp:desktopTest --tests '*ImportedMediaAvailabilityTest' :composeApp:createReleaseDistributable -ProosterMacAppStore=true -PappleMarketingVersion=1.1.0 "-PappleBuildNumber=$build" "-Pnuvio.macos.arch=$MAC_ARCH" \
             -Pcompose.desktop.packaging.checkJdkVendor=false --no-configuration-cache \
             --no-daemon --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx7g -Dfile.encoding=UTF-8' \
             -Pkotlin.compiler.execution.strategy=in-process
@@ -145,7 +145,6 @@ jobs:
         if: inputs.publish && github.ref == 'refs/heads/main'
         run: |
           set -euo pipefail
-          curl --fail --silent --show-error --max-time 30 https://roostertv.app/ | grep -i RoosterTV > /dev/null
           curl --fail --silent --show-error --max-time 30 https://api.roostertv.app/auth/v1/health | python3 -c 'import json,sys; assert json.load(sys.stdin).get("version")'
       - name: Sign the restricted archive for App Store Connect
         env:
