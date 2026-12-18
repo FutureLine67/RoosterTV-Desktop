@@ -637,12 +637,13 @@ fun HomeScreen(
         rawShuffledContinueWatchingItems.withCustomPosterUrls(cwPosterPattern)
     }
     val enrichedProgress = com.nuvio.app.features.iptv.rememberVodProgress(shuffledContinueWatchingItems, activeProfileId)
+    val availableProgress = playableProgress(enrichedProgress, activeProfileId)
     val (continueWatchingItems, upcomingItems) = remember(
-        enrichedProgress,
+        availableProgress,
         continueWatchingPreferences.sortMode,
     ) {
         splitUpcomingItems(
-            items = enrichedProgress,
+            items = availableProgress,
             mode = continueWatchingPreferences.sortMode,
         )
     }
