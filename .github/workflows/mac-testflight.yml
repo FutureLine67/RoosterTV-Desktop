@@ -112,7 +112,7 @@ jobs:
           echo "VERSION=1.1.0" >> "$GITHUB_ENV"
           build=$((1000 + GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))
           echo "BUILD=$build" >> "$GITHUB_ENV"
-          ./gradlew :composeApp:createReleaseDistributable -ProosterMacAppStore=true -PappleMarketingVersion=1.1.0 "-PappleBuildNumber=$build" "-Pnuvio.macos.arch=$MAC_ARCH" \
+          ./gradlew :composeApp:desktopTest --tests *ImportedMediaAvailabilityTest :composeApp:createReleaseDistributable -ProosterMacAppStore=true -PappleMarketingVersion=1.1.0 "-PappleBuildNumber=$build" "-Pnuvio.macos.arch=$MAC_ARCH" \
             -Pcompose.desktop.packaging.checkJdkVendor=false --no-configuration-cache \
             --no-daemon --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx7g -Dfile.encoding=UTF-8' \
             -Pkotlin.compiler.execution.strategy=in-process
@@ -183,7 +183,7 @@ jobs:
             -allowProvisioningUpdates -authenticationKeyPath "$dir/AuthKey.p8" \
             -authenticationKeyID "$KID" -authenticationKeyIssuerID "$ISS"
           if [[ "$DESTINATION" == export ]]; then
-            find "$dir/out" -maxdepth 1 -type f \( -name '*.ipa' -o -name '*.pkg' \) | grep -q .
+            python3 .github/scripts/verify-apple-export.py "$dir/out" "macOS"
             echo "Exported signed $VERSION ($BUILD)." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "Uploaded $VERSION ($BUILD) to App Store Connect." >> "$GITHUB_STEP_SUMMARY"

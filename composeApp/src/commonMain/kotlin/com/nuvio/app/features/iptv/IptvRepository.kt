@@ -1,5 +1,6 @@
 package com.nuvio.app.features.iptv
 
+import com.nuvio.app.core.build.AppFeaturePolicy
 import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.sync.LiveTvCloudSetup
@@ -161,7 +162,7 @@ internal object IptvRepository {
         }
         loadedProfile = ProfileRepository.activeProfileId
         initialized = true
-        watchVodStack()
+        if (!AppFeaturePolicy.sourceLibraryOnly) watchVodStack()
         val persisted = readPersisted()
         if (persisted == null) {
             _state.update { it.copy(loaded = true) }
