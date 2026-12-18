@@ -5,6 +5,9 @@ on:
       desktop_ref:
         type: string
         required: true
+      sign:
+        type: boolean
+        default: true
     secrets:
       ASC_PRIVATE_KEY:
         required: true
@@ -15,6 +18,10 @@ on:
       APPLE_TEAM_ID:
         required: true
   workflow_dispatch:
+    inputs:
+      sign:
+        type: boolean
+        default: true
 permissions:
   contents: read
 concurrency:
@@ -109,6 +116,16 @@ jobs:
             -Pcompose.desktop.packaging.checkJdkVendor=false --no-configuration-cache \
             --no-daemon --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx7g -Dfile.encoding=UTF-8' \
             -Pkotlin.compiler.execution.strategy=in-process
+      - name: Retain full edition native test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: RoosterTV-macOS-full-test-reports
+          path: |
+            composeApp/build/test-results/desktopTest/*.xml
+            composeApp/build/reports/tests/desktopTest/**
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Assemble and verify the Mac archive
         shell: bash
         run: |
@@ -142,6 +159,7 @@ jobs:
           set -euo pipefail
           curl --fail --silent --show-error --max-time 30 https://api.roostertv.app/auth/v1/health | python3 -c 'import json,sys; assert json.load(sys.stdin).get("version")'
       - name: Sign and notarize the full edition with Developer ID
+        if: inputs.sign
         env:
           KEY: ${{ secrets.ASC_PRIVATE_KEY }}
           KID: ${{ secrets.ASC_KEY_ID }}
@@ -196,9 +214,21 @@ jobs:
           (cd "$RUNNER_TEMP/verified-full-export" && shasum -a 256 *.zip > SHA256SUMS)
           echo "Full Mac edition $VERSION ($BUILD) signed with Developer ID, notarized, and verified by Gatekeeper. No TestFlight upload." >> "$GITHUB_STEP_SUMMARY"
       - name: Retain verified full signed edition
+        if: inputs.sign
         uses: actions/upload-artifact@v4
         with:
           name: RoosterTV-macOS-full-signed
           path: ${{ runner.temp }}/verified-full-export/*
+          if-no-files-found: error
+          retention-days: 7
+      - name: Preserve the verified archive while Developer ID access is pending
+        if: ${{ !inputs.sign }}
+        run: ditto -c -k --keepParent "$RUNNER_TEMP/App.xcarchive" "$RUNNER_TEMP/full-mac-archive.zip"
+      - name: Retain full archive for later signing
+        if: ${{ !inputs.sign }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: RoosterTV-macOS-full-unsigned-archive
+          path: ${{ runner.temp }}/full-mac-archive.zip
           if-no-files-found: error
           retention-days: 7

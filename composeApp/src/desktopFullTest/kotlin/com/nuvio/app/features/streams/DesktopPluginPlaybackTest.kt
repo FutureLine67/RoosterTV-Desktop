@@ -9,6 +9,7 @@ import com.nuvio.app.features.servers.ServerStreamSource
 import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.Pointer
+import com.sun.jna.Platform
 import com.sun.net.httpserver.HttpServer
 import java.io.File
 import java.net.InetSocketAddress
@@ -115,12 +116,22 @@ class DesktopPluginPlaybackTest {
         fun mpv_terminate_destroy(handle: Pointer)
     }
 
+    private interface CLibrary : Library {
+        fun setlocale(category: Int, locale: String): Pointer?
+    }
+
     private fun decode(url: String, headers: Map<String, String>) {
         NativePlayerBridge.ensureLoaded()
         val name = if (System.getProperty("os.name").startsWith("Mac")) "libmpv.2.dylib" else "libmpv-2.dll"
         val dll = requireNotNull(NativePlayerBridge.nativeLibraryDirectory).resolve(name)
         val mpv = Native.load(dll.absolutePath, Mpv::class.java)
-        val handle = requireNotNull(mpv.mpv_create())
+        if (System.getProperty("os.name").startsWith("Mac")) {
+            // Match startMpvWithSource in player_bridge.mm. The JVM can select a
+            // non-C native locale; libmpv requires LC_NUMERIC=C on Darwin (4).
+            val libc = Native.load(Platform.C_LIBRARY_NAME, CLibrary::class.java)
+            requireNotNull(libc.setlocale(4, "C")) { "Cannot initialize the native numeric locale" }
+        }
+        val handle = requireNotNull(mpv.mpv_create()) { "mpv_create failed after native locale setup" }
         try {
             val fields = headers.entries.joinToString(",") { "${it.key}: ${it.value}" }
             for ((key, value) in mapOf("config" to "no", "vo" to "null", "ao" to "null",
