@@ -51,7 +51,7 @@ jobs:
       - name: Build Windows installer
         shell: pwsh
         env:
-          NUVIO_SUPABASE_URL: https://roostertv-api.nolanslab.cc
+          NUVIO_SUPABASE_URL: https://api.roostertv.app
           NUVIO_SUPABASE_ANON_KEY: ${{ vars.NUVIO_BACKEND_KEY }}
         run: |
           @(

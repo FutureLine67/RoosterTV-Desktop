@@ -84,8 +84,6 @@ jobs:
           repository: FutureLine67/RoosterTV-Desktop
           ref: ${{ inputs.desktop_ref || github.sha }}
           persist-credentials: false
-      - name: Configure restricted RoosterTV service domains
-        run: python3 .github/scripts/restricted-domains.py
       - name: Fetch the native media libraries for this Mac
         run: |
           set -euo pipefail
