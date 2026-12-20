@@ -63,10 +63,13 @@ internal fun VodDetailsOverlay(
             }
         }
         TvVodDetails(details, loading, preview, meta, onClose, onOpenCatalog) { episode ->
-            val video = episode?.let { selected ->
-                meta?.videos?.firstOrNull { it.season == selected.season && it.episode == selected.episode }
-            }
             IptvRepository.requestVodPlayback(item, episode) { launch ->
+                val catalog = preview ?: withTimeoutOrNull(2500) { vodArtwork(item) }?.takeIf { it.matchesItem(item) }
+                val metadata = meta ?: catalog?.let { withTimeoutOrNull(2500) { it.resumeMeta(episode != null) } }
+                if (launch.profileId != com.nuvio.app.features.profiles.ProfileRepository.activeProfileId) return@requestVodPlayback
+                val video = episode?.let { selected ->
+                    metadata?.videos?.firstOrNull { it.season == selected.season && it.episode == selected.episode }
+                }
                 val saved = launch.videoId?.let { WatchProgressRepository.progressForVideo(it, launch.parentMetaId) }
                 val target = launch.copy(
                     title = meta?.name ?: preview?.name ?: item.displayTitle,
@@ -76,12 +79,14 @@ internal fun VodDetailsOverlay(
                     seasonNumber = episode?.season, episodeNumber = episode?.episode,
                     episodeTitle = video?.title ?: episode?.title, episodeThumbnail = video?.thumbnail,
                     pauseDescription = video?.overview ?: meta?.description ?: details.plot,
-                ).withCatalogIdentity(item, preview, meta, saved != null)
-                val progress = saved ?: target.videoId?.let {
+                ).withCatalogIdentity(item, catalog, metadata)
+                val progress = target.videoId?.let {
                     WatchProgressRepository.progressForVideo(it, target.parentMetaId, target.seasonNumber, target.episodeNumber)
-                }
+                } ?: saved
                 val resume = progress?.takeUnless { it.isEffectivelyCompleted }?.toContinueWatchingItem()
-                onPlay(target.copy(
+                val playback = if (target.parentMetaId != launch.parentMetaId) target
+                    else target.copy(parentMetaId = "", videoId = null)
+                onPlay(playback.copy(
                     initialPositionMs = resume?.resumePositionMs ?: 0L,
                     initialProgressFraction = resume?.resumeProgressFraction,
                 ))

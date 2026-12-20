@@ -10,25 +10,34 @@ import com.nuvio.app.features.watchprogress.ContinueWatchingItem
 import com.nuvio.app.features.watchprogress.buildContinueWatchingEpisodeSubtitle
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collectLatest
+import com.nuvio.app.features.watchprogress.continueWatchingItemKey
+
+private const val ANDROID_TV_VOD_PREFIX = "nuviovod:"
 
 internal val ContinueWatchingItem.providerProgress: Boolean get() =
-    parentMetaId.startsWith("iptv:movie|") || parentMetaId.startsWith("iptv:series|") || parentMetaId.startsWith("vodstack:")
+    parentMetaId.startsWith("iptv:movie|") || parentMetaId.startsWith("iptv:series|") ||
+        parentMetaId.startsWith("vodstack:") || parentMetaId.startsWith(ANDROID_TV_VOD_PREFIX)
 
 private fun ContinueWatchingItem.findTitle(state: IptvUiState): IptvVodItem? {
     val kind = when {
-        parentMetaId.startsWith("iptv:movie|") -> IptvVodKind.MOVIE
-        parentMetaId.startsWith("iptv:series|") -> IptvVodKind.SERIES
+        parentMetaId.startsWith("iptv:movie|") || parentMetaId.startsWith("${ANDROID_TV_VOD_PREFIX}movie:") -> IptvVodKind.MOVIE
+        parentMetaId.startsWith("iptv:series|") || parentMetaId.startsWith("${ANDROID_TV_VOD_PREFIX}series:") -> IptvVodKind.SERIES
         parentMetaType == "movie" || parentMetaType == "iptv" && videoId == parentMetaId -> IptvVodKind.MOVIE
         else -> IptvVodKind.SERIES
     }
     val key = parentMetaId.removePrefix("iptv:")
     val external = parentMetaId.removePrefix("vodstack:")
     val id = key.substringAfterLast('|').toLongOrNull()
+    val androidTvKey = parentMetaId.removePrefix(ANDROID_TV_VOD_PREFIX)
+    val enabledPlaylists = state.playlists.filter { it.enabled && it.importVod }.mapTo(hashSetOf()) { it.id }
     return state.vodItems.firstOrNull { item ->
         item.kind == kind && if (parentMetaId.startsWith("vodstack:")) {
             item.source == IptvVodSource.VODSTACK && item.externalId == external
+        } else if (parentMetaId.startsWith(ANDROID_TV_VOD_PREFIX)) {
+            item.source == IptvVodSource.PROVIDER && item.playlistId in enabledPlaylists &&
+                androidTvKey == "${item.kind.name.lowercase()}:${item.playlistId}:${item.id}"
         } else {
             item.source == IptvVodSource.PROVIDER && item.id == id && item.key == key
         }
@@ -63,7 +72,7 @@ internal fun ContinueWatchingItem.withProviderArtwork(
             IptvVodKind.SERIES -> "series"
             null -> parentMetaType
         },
-        title = details?.name ?: preview?.name ?: item?.displayTitle ?: title.takeUnless { it == parentMetaId } ?: "On Demand",
+        title = details?.name ?: preview?.name ?: item?.displayTitle ?: title.takeUnless { it.isBlank() || it == parentMetaId || it.startsWith(ANDROID_TV_VOD_PREFIX) } ?: "On Demand",
         poster = cover, logo = details?.logo ?: preview?.logo ?: logo?.takeUnless { legacy },
         background = art, imageUrl = thumb ?: art ?: cover ?: imageUrl,
         seasonNumber = numbers?.first, episodeNumber = numbers?.second,
@@ -73,32 +82,60 @@ internal fun ContinueWatchingItem.withProviderArtwork(
     )
 }
 
+internal data class VodProgressDisplay(
+    val item: ContinueWatchingItem,
+    val catalogItem: ContinueWatchingItem? = null,
+)
+
+internal fun displayVodProgress(
+    items: List<ContinueWatchingItem>,
+    resolved: Map<String, VodProgressDisplay>,
+): List<ContinueWatchingItem> {
+    val catalog = items.filterNot { it.providerProgress }.groupBy(::continueWatchingItemKey)
+    return items.mapNotNull { entry ->
+        if (!entry.providerProgress) return@mapNotNull entry
+        val display = resolved[entry.videoId]
+        val duplicate = display?.catalogItem?.let { match ->
+            catalog[continueWatchingItemKey(match)].orEmpty().any {
+                !it.isNextUp && it.resumePositionMs >= entry.resumePositionMs &&
+                    it.progressFraction >= entry.progressFraction
+            }
+        } == true
+        if (duplicate) null else display?.item ?: entry.withProviderArtwork(null, null, null)
+    }
+}
+
 @Composable
 internal fun rememberVodProgress(items: List<ContinueWatchingItem>, profile: Int): List<ContinueWatchingItem> {
     val targets = remember(items) { items.filter { it.providerProgress } }
     if (targets.isEmpty()) return items
-    val artwork by key(profile, targets) { produceState<Map<String, ContinueWatchingItem>>(emptyMap(), targets, profile) {
-        value = emptyMap()
-        IptvRepository.uiState.map { it.vodItems }.distinctUntilChanged { a, b -> a === b }.collect {
-            val state = IptvRepository.uiState.value
-            for (entry in targets) {
-                val item = withContext(Dispatchers.Default) { entry.findTitle(state) }
-                val key = entry.videoId
-                if (key in value) continue
-                if (item == null) continue
-                if (entry.background != null && entry.logo != null && (entry.episodeThumbnail != null || entry.parentMetaType == "movie")) continue
-                value = value + (key to entry.withProviderArtwork(item, null, null))
-                val preview = withContext(Dispatchers.Default) { withTimeoutOrNull(6000) { vodArtwork(item) } }
-                    ?: continue
-                val details = preview.resumeMeta(entry.providerEpisode() != null)
-                if (ProfileRepository.activeProfileId != profile) return@collect
-                value = value + (key to entry.withProviderArtwork(item, preview, details))
-            }
+    val artwork by key(profile, targets) {
+        produceState<Map<String, VodProgressDisplay>>(emptyMap(), targets, profile) {
+            IptvRepository.ensureLoaded()
+            IptvRepository.uiState
+                .distinctUntilChanged { before, after ->
+                    before.vodItems === after.vodItems && before.playlists == after.playlists
+                }
+                .collectLatest { state ->
+                    val matches = withContext(Dispatchers.Default) {
+                        targets.mapNotNull { entry -> entry.findTitle(state)?.let { entry to it } }
+                    }
+                    value = matches.associate { (entry, item) ->
+                        entry.videoId to VodProgressDisplay(entry.withProviderArtwork(item, null, null))
+                    }
+                    for ((entry, item) in matches) {
+                        val preview = withContext(Dispatchers.Default) { withTimeoutOrNull(6000) { vodArtwork(item) } }
+                            ?: continue
+                        val details = preview.resumeMeta(entry.providerEpisode() != null)
+                        if (ProfileRepository.activeProfileId != profile) return@collectLatest
+                        value = value + (entry.videoId to VodProgressDisplay(
+                            entry.withProviderArtwork(item, preview, details), entry.forCatalog(item, preview, details),
+                        ))
+                    }
+                }
         }
-    } }
-    return items.map { entry ->
-        if (!entry.providerProgress) entry else artwork[entry.videoId] ?: entry.withProviderArtwork(null, null, null)
     }
+    return remember(items, artwork) { displayVodProgress(items, artwork) }
 }
 
 internal data class VodResumeTarget(val item: IptvVodItem, val episode: IptvEpisode?)
@@ -146,16 +183,20 @@ internal suspend fun ContinueWatchingItem.resumeProvider(fromStart: Boolean): Pl
         IptvRepository.vodStackLaunch(target.item, target.episode)
     } else IptvRepository.vodLaunch(target.item, target.episode)
     if (launch == null || ProfileRepository.activeProfileId != profile) return null
-    return launch.copy(
+    val preview = withTimeoutOrNull(2500) { vodArtwork(target.item) }?.takeIf { it.matchesItem(target.item) }
+    val details = preview?.let { withTimeoutOrNull(2500) { it.resumeMeta(target.episode != null) } }
+    if (ProfileRepository.activeProfileId != profile) return null
+    val updated = launch.copy(
         title = title, logo = logo, poster = poster ?: target.item.logo, background = background ?: target.item.backdrop,
         pauseDescription = pauseDescription, episodeThumbnail = episodeThumbnail,
         episodeTitle = episodeTitle ?: target.episode?.title, seasonNumber = target.episode?.season,
         episodeNumber = target.episode?.episode, initialPositionMs = if (fromStart) 0 else resumePositionMs,
         initialProgressFraction = if (fromStart) null else resumeProgressFraction,
-    )
+    ).withCatalogIdentity(target.item, preview, details)
+    return if (updated.parentMetaId != launch.parentMetaId) updated else updated.copy(parentMetaId = "", videoId = null)
 }
 
-private suspend fun MetaPreview.resumeMeta(fetchEpisode: Boolean): MetaDetails? =
+internal suspend fun MetaPreview.resumeMeta(fetchEpisode: Boolean): MetaDetails? =
     try {
         (MetaDetailsRepository.peek(type, id) ?: if (fetchEpisode) {
             withContext(Dispatchers.Default) { withTimeoutOrNull(6000) { MetaDetailsRepository.fetch(type, id) } }
@@ -182,12 +223,11 @@ internal suspend fun ContinueWatchingItem.catalogResume(): ContinueWatchingItem?
     return forCatalog(item, preview, preview.resumeMeta(true))
 }
 
-// A new exact catalog match should sync as a movie or episode on Android TV too.
-// Never move an existing provider bookmark or change the source chosen by the user.
+// Keep the selected stream and resume position while saving to the catalog title.
 internal fun PlayerLaunch.withCatalogIdentity(
-    item: IptvVodItem, preview: MetaPreview?, meta: MetaDetails?, hasProviderBookmark: Boolean,
+    item: IptvVodItem, preview: MetaPreview?, meta: MetaDetails?,
 ): PlayerLaunch {
-    if (hasProviderBookmark || preview == null || preview.id.isBlank() || !preview.matchesItem(item)) return this
+    if (preview == null || preview.id.isBlank() || !preview.matchesItem(item)) return this
     val details = meta?.takeIf { it.type == preview.type && it.id == preview.id }
     val video = when (item.kind) {
         IptvVodKind.MOVIE -> if (preview.type == "movie") details?.defaultVideoId ?: preview.id else return this

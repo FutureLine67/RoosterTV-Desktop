@@ -1277,7 +1277,7 @@ internal object IptvRepository {
     fun requestVodPlayback(
         item: IptvVodItem,
         episode: IptvEpisode? = null,
-        onLaunch: (PlayerLaunch) -> Unit,
+        onLaunch: suspend (PlayerLaunch) -> Unit,
     ) {
         val profile = ProfileRepository.activeProfileId
         scope.launch {
