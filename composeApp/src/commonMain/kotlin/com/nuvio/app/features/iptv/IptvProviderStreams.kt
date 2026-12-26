@@ -15,7 +15,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
-private const val GROUP_ID = "iptv:on-demand"
+internal const val PROVIDER_VOD_GROUP = "iptv:on-demand"
 private const val GROUP_NAME = "On Demand"
 private val yearTag = Regex("""\s*[\[(]((?:19|20)\d{2})[\])]""")
 private val decoration = Regex("""(?i)^(?:(?:4kdv|4k|uhd|fhd|hd|sd)\b\s*[-|:]?\s*|[a-z]{2}\s*\|\s*)""")
@@ -123,7 +123,7 @@ internal fun iptvProviderSource(
     IptvRepository.ensureLoaded()
     if (IptvRepository.uiState.value.playlists.none { it.enabled && it.importVod }) return null
     val profile = ProfileRepository.activeProfileId
-    return ServerStreamSource(GROUP_ID, GROUP_NAME, preferred = false) {
+    return ServerStreamSource(PROVIDER_VOD_GROUP, GROUP_NAME, preferred = false) {
         val snapshot = withTimeoutOrNull(8_000) { IptvRepository.uiState.first { !it.refreshing || it.vodItems.isNotEmpty() } }
             ?: IptvRepository.uiState.value
         val sources = snapshot.playlists.filter { it.enabled && it.importVod }.associateBy { it.id }
@@ -162,7 +162,17 @@ internal fun iptvProviderSource(
                 }.awaitAll().flatten()
             }
         }
-        if (ProfileRepository.activeProfileId == profile) out else emptyList()
+        val device = com.nuvio.app.features.player.DeviceLanguagePreferences.preferredLanguageCodes().firstOrNull()
+        if (ProfileRepository.activeProfileId != profile || device == null) {
+            if (ProfileRepository.activeProfileId == profile) out else emptyList()
+        } else out.sortedBy { stream ->
+            when {
+                com.nuvio.app.features.player.languageMatchesPreference(stream.onDemandAudioLanguage, device) -> 0
+                stream.onDemandAudioLanguage == null &&
+                    com.nuvio.app.features.player.languageMatchesPreference(stream.onDemandCatalogLanguage, device) -> 1
+                else -> 2
+            }
+        }
     }
 }
 
@@ -203,7 +213,12 @@ private suspend fun providerStreams(
     } else {
         emptyMap()
     }
-    val description = providerVodSubtitle(item, season, episode, providerEpisode?.title)
+    val description = listOfNotNull(
+        providerVodSubtitle(item, season, episode, providerEpisode?.title),
+        providerEpisode?.audioLanguage?.let { "${it.uppercase()} audio" },
+        VodSourceEdition.label(item.name)?.let { "Catalog: $it" }
+            ?: "Audio language unknown".takeIf { providerEpisode?.audioLanguage == null },
+    ).joinToString(" · ")
     val title = providerEpisode?.let { "${item.name} • S${it.season} E${it.episode}" } ?: item.name
     return listOf(
         providerStream(
@@ -213,6 +228,7 @@ private suspend fun providerStreams(
             url = url,
             title = title,
             headers = headers,
+            audioLanguage = providerEpisode?.audioLanguage,
         ),
     )
 }
@@ -224,13 +240,16 @@ private fun providerStream(
     url: String,
     title: String,
     headers: Map<String, String>,
+    audioLanguage: String?,
 ): StreamItem = StreamItem(
     name = name,
     title = title,
     description = description,
     url = url,
     addonName = GROUP_NAME,
-    addonId = GROUP_ID,
+    addonId = PROVIDER_VOD_GROUP,
+    onDemandAudioLanguage = audioLanguage,
+    onDemandCatalogLanguage = VodSourceEdition.label(item.name),
     behaviorHints = StreamBehaviorHints(
         filename = item.name,
         proxyHeaders = headers.takeIf { it.isNotEmpty() }?.let { StreamProxyHeaders(request = it) },

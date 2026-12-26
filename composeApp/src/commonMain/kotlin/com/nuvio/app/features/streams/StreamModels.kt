@@ -24,6 +24,8 @@ data class StreamItem(
     val ytId: String? = null,
     val sources: List<String> = emptyList(),
     val sourceName: String? = null,
+    val onDemandAudioLanguage: String? = null,
+    val onDemandCatalogLanguage: String? = null,
     val addonName: String,
     val addonId: String,
     val addonLogo: String? = null,

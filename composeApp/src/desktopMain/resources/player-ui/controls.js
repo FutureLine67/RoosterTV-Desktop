@@ -1236,7 +1236,9 @@ const renderSpeedOptionList = () => {
 const renderAudioTrackList = () => {
   audioPanelTitle.textContent = state.audioTracksPanelTitle || "Audio Tracks";
   audioTrackList.textContent = "";
-  const tracks = normalizeTracks(state.audioTracks);
+  const tracks = normalizeTracks(state.audioTracks).sort(
+    (a, b) => deviceLanguageRank(a.language) - deviceLanguageRank(b.language)
+  );
   if (tracks.length === 0) {
     appendEmptyTrackState(audioTrackList, state.noAudioTracksLabel || "No audio tracks available");
     return;
@@ -1274,6 +1276,17 @@ const normalizedLanguageCode = value => String(value || "")
   .toLowerCase()
   .replace(/_/g, "-");
 
+const deviceLanguageRank = language => {
+  const base = value => {
+    const tag = normalizedLanguageCode(value);
+    if (!tag) return "";
+    try { return (Intl.getCanonicalLocales(tag)[0] || tag).split("-")[0]; }
+    catch (_) { return tag.split("-")[0]; }
+  };
+  const device = base(navigator.language);
+  return device && base(language) === device ? 0 : 1;
+};
+
 const displayLanguageName = (language, fallback = "") => {
   const normalized = normalizedLanguageCode(language);
   if (!normalized || normalized === "__unknown__" || normalized === "und") return fallback || "Unknown";
@@ -1304,7 +1317,11 @@ const subtitleLanguages = () => normalizeItems(state.subtitleLanguageItems).map(
   count: Math.max(0, Number(item.count) || 0),
   label: String(item.label || ""),
   selected: Boolean(item.isSelected),
-}));
+})).sort((a, b) => {
+  if (a.key === "__off__") return -1;
+  if (b.key === "__off__") return 1;
+  return deviceLanguageRank(a.key) - deviceLanguageRank(b.key);
+});
 
 const selectedSubtitleOption = options => options.find(option => option.selected) ||
   options.find(option => option.id === String(state.selectedSubtitleOptionId || ""));

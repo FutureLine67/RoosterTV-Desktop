@@ -132,6 +132,8 @@ internal object IptvApi {
                     ?: details?.text("name")?.takeIf { it.isNotBlank() } ?: "Episode $number",
                 containerExtension = obj.text("container_extension")?.takeIf { it.isNotBlank() }
                     ?: details?.text("container_extension")?.takeIf { it.isNotBlank() } ?: "mp4",
+                audioLanguage = (((details?.get("audio") as? JsonObject)?.get("tags")) as? JsonObject)
+                    ?.text("language")?.takeIf { it.isNotBlank() && it != "und" },
             )
         }
         fun addSeason(value: JsonElement, season: Int?) {

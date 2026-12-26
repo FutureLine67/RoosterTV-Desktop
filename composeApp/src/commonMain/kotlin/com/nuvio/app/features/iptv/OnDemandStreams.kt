@@ -75,9 +75,18 @@ internal object OnDemandStreams {
         if (external.isNotEmpty() && (external == meta.id || external == meta.imdbId)) return true
         if (external.startsWith("tt") && (meta.id.startsWith("tt") || meta.imdbId != null)) return false
         val wanted = normalize(meta.name)
-        if (wanted.isEmpty() || !item.name.contains(wanted.substringBefore(' '), ignoreCase = true)) return false
-        return titleMatches(wanted, item.name, meta.releaseInfo?.let { year.find(it)?.value },
-            item.year?.let { year.find(it)?.value })
+        if (wanted.isEmpty()) return false
+        val alternate = when (wanted) {
+            "legends of tomorrow" -> "dc s legends of tomorrow"
+            "dc s legends of tomorrow" -> "legends of tomorrow"
+            else -> null
+        }
+        val expectedYear = meta.releaseInfo?.let { year.find(it)?.value }
+        val providerYear = item.year?.let { year.find(it)?.value }
+        return listOfNotNull(wanted, alternate).any { candidate ->
+            item.name.contains(candidate.substringBefore(' '), ignoreCase = true) &&
+                titleMatches(candidate, item.name, expectedYear, providerYear)
+        }
     }
 
     /** An exact series hit must not be buried behind dozens of titles containing the same letters. */

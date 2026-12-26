@@ -2174,7 +2174,10 @@ private fun PlayerScreenRuntime.RenderPlayerModals(displayedPositionMs: Long) {
         onNextEpisodeAutoPlayCountdownChanged = { nextEpisodeAutoPlayCountdown = it },
         onNextEpisodeAutoPlaySourceNameChanged = { nextEpisodeAutoPlaySourceName = it },
         showAudioModal = showAudioModal,
-        audioTracks = serverAudioTracks.ifEmpty { audioTracks },
+        audioTracks = serverAudioTracks.ifEmpty { audioTracks }.let { tracks ->
+            val device = DeviceLanguagePreferences.preferredLanguageCodes().firstOrNull()
+            if (device == null) tracks else tracks.sortedByDescending { audioTrackMatchesLanguage(it, device) }
+        },
         selectedAudioIndex = serverAudioTracks.firstOrNull { it.isSelected }?.index ?: selectedAudioIndex,
         onAudioTrackSelected = { index ->
             if (serverAudioTracks.isNotEmpty()) {
@@ -2206,7 +2209,10 @@ private fun PlayerScreenRuntime.RenderPlayerModals(displayedPositionMs: Long) {
         nightMode = playerSettingsUiState.nightMode,
         onNightModeChanged = { mode -> setNightMode(mode) },
         showSubtitleModal = showSubtitleModal,
-        subtitleTracks = serverSubtitleTracks.ifEmpty { subtitleTracks },
+        subtitleTracks = serverSubtitleTracks.ifEmpty { subtitleTracks }.let { tracks ->
+            val device = DeviceLanguagePreferences.preferredLanguageCodes().firstOrNull()
+            if (device == null) tracks else tracks.sortedByDescending { subtitleTrackMatchesLanguage(it, device) }
+        },
         selectedSubtitleIndex = if (serverSubtitleTracks.isEmpty()) {
             selectedSubtitleIndex
         } else {

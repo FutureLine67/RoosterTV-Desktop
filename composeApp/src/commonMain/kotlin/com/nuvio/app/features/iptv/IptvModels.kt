@@ -191,6 +191,7 @@ internal data class IptvEpisode(
     val containerExtension: String,
     /** VODStack: the add-on video id used to ask for the stream. */
     val externalId: String = "",
+    val audioLanguage: String? = null,
 )
 
 internal data class IptvSeason(

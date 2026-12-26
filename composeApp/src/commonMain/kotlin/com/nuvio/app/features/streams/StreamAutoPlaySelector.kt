@@ -84,10 +84,17 @@ object StreamAutoPlaySelector {
     ): StreamAutoPlayEvaluation {
         if (streams.isEmpty()) return StreamAutoPlayEvaluation()
 
+        val languageSafeStreams = streams.filter { stream ->
+            if (stream.addonId != com.nuvio.app.features.iptv.PROVIDER_VOD_GROUP) true
+            else {
+                val device = com.nuvio.app.features.player.DeviceLanguagePreferences.preferredLanguageCodes().firstOrNull()
+                device != null && com.nuvio.app.features.player.languageMatchesPreference(stream.onDemandAudioLanguage, device)
+            }
+        }
         val sourceScopedStreams = when (source) {
-            StreamAutoPlaySource.ALL_SOURCES -> streams
-            StreamAutoPlaySource.INSTALLED_ADDONS_ONLY -> streams.filter { it.serverTarget != null || it.addonName in installedAddonNames }
-            StreamAutoPlaySource.ENABLED_PLUGINS_ONLY -> streams.filter { it.addonName !in installedAddonNames }
+            StreamAutoPlaySource.ALL_SOURCES -> languageSafeStreams
+            StreamAutoPlaySource.INSTALLED_ADDONS_ONLY -> languageSafeStreams.filter { it.serverTarget != null || it.addonName in installedAddonNames }
+            StreamAutoPlaySource.ENABLED_PLUGINS_ONLY -> languageSafeStreams.filter { it.addonName !in installedAddonNames }
         }
         val candidateStreams = sourceScopedStreams.filter { stream ->
             val isAddonStream = stream.addonName in installedAddonNames
