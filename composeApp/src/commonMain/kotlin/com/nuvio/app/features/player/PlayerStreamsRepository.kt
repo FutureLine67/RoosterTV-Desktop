@@ -135,6 +135,12 @@ object PlayerStreamsRepository {
         )
     }
 
+    internal fun episodeRequestMatches(type: String, videoId: String, season: Int, episode: Int): Boolean =
+        episodeStreamsRequestKey?.startsWith("$type::$videoId::$season::$episode::") == true
+
+    internal fun sourceRequestMatches(type: String, videoId: String, season: Int?, episode: Int?): Boolean =
+        sourceRequestKey?.startsWith("$type::$videoId::$season::$episode::") == true
+
     fun stopSourcesLoading() {
         PluginRepository.setLocalPluginSearchPaused(true)
         cancelSourceJob()

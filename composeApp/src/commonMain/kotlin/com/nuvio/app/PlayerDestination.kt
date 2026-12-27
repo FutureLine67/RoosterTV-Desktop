@@ -46,6 +46,18 @@ internal fun PlayerDestination(
         Box(modifier = Modifier.fillMaxSize())
         return
     }
+    val isReceiverLaunch = remember(route.launchId) {
+        com.nuvio.app.features.player.ConnectReceiverLaunchRegistry.consume(route.launchId)
+    }
+    if (!isReceiverLaunch && com.nuvio.app.connect.ConnectRuntime.handoffActive()) {
+        // Full handoff: the connected TV starts this item instead of the local player.
+        LaunchedEffect(launch) {
+            com.nuvio.app.features.player.tryHandoffPlayerLaunchToConnect(launch)
+            popBack()
+        }
+        Box(modifier = Modifier.fillMaxSize())
+        return
+    }
     val currentFullscreen = com.nuvio.app.core.ui.isFullscreenActionActive()
     val initialFullscreen = remember { currentFullscreen }
     val onBackBase = rememberGuardedPlayerPopBackStack(
@@ -69,6 +81,7 @@ internal fun PlayerDestination(
     }
     com.nuvio.app.core.ui.RoosterBrandTheme {
         PlayerScreen(
+            isConnectReceiver = isReceiverLaunch,
             profileId = launch.profileId,
             title = launch.title,
             sourceUrl = launch.sourceUrl,
@@ -119,7 +132,7 @@ internal fun PlayerDestination(
             } else null,
             onBack = onBack,
             onSystemBackHandlerChanged = registerSystemBack,
-            onOpenInExternalPlayer = if (externalPlayerSupported) { { request ->
+            onOpenInExternalPlayer = if (externalPlayerSupported && !isReceiverLaunch) { { request ->
                 val playerLaunch = PlayerLaunch(
                     profileId = launch.profileId,
                     title = launch.title,

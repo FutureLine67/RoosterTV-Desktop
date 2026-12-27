@@ -218,7 +218,7 @@ internal fun PlayerScreenRuntime.saveP2pStreamForReuse(
     season: Int?,
     episode: Int?,
 ) {
-    if (!playerSettingsUiState.streamReuseLastLinkEnabled || videoId == null) return
+    if (isConnectReceiver || !playerSettingsUiState.streamReuseLastLinkEnabled || videoId == null) return
     val infoHash = stream.p2pInfoHash ?: return
     val cacheKey = StreamLinkCacheRepository.contentKey(
         type = contentType ?: parentMetaType,
@@ -562,6 +562,13 @@ internal fun PlayerScreenRuntime.switchToDownloadedEpisode(
 }
 
 internal fun PlayerScreenRuntime.playNextEpisode(automatic: Boolean = false) {
+    if (com.nuvio.app.connect.receiver.ConnectReceiverRuntime.state.value.activeSession != null) {
+        // A received item's successor must use its scoped grant, never this desktop's catalog.
+        if (!automatic) scope.launch {
+            com.nuvio.app.connect.receiver.ConnectReceiverRuntime.coordinator.advanceToNext(localConsent = true)
+        }
+        return
+    }
     if (nextEpisodeAutoPlaySearching || nextEpisodeAutoPlayCountdown != null) return
     nextEpisodePreloadTriggered = false
     val playbackKey = activePlaybackKey
@@ -659,6 +666,7 @@ private fun PlayerScreenRuntime.resetEpisodePanelAndNextEpisodeState() {
 }
 
 private fun PlayerScreenRuntime.episodeProgress(epVideoId: String, episode: MetaVideo): WatchProgressEntry? {
+    if (isConnectReceiver) return null
     val epResumeVideoId = buildPlaybackVideoId(
         parentMetaId = parentMetaId,
         seasonNumber = episode.season,
@@ -719,7 +727,7 @@ internal fun PlayerScreenRuntime.saveDirectStreamForReuse(
     season: Int?,
     episode: Int?,
 ) {
-    if (stream.serverTarget != null || UsenetPlayback.isEngineUrl(url)) return
+    if (isConnectReceiver || stream.serverTarget != null || UsenetPlayback.isEngineUrl(url)) return
     val cacheKey = StreamLinkCacheRepository.contentKey(
         type = contentType ?: parentMetaType,
         videoId = videoId,

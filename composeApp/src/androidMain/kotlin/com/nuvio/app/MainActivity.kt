@@ -102,6 +102,8 @@ open class MainActivity : AppCompatActivity() {
         AddonHttpClientProvider.initialize(applicationContext)
         AddonStorage.initialize(applicationContext)
         AuthStorage.initialize(applicationContext)
+        com.nuvio.app.connect.ConnectInstallationStorage.initialize(applicationContext)
+        com.nuvio.app.connect.receiver.ConnectReceiverStorage.initialize(applicationContext)
         ServerConfigurationStorage.initialize(applicationContext)
         LibraryStorage.initialize(applicationContext)
         WatchedStorage.initialize(applicationContext)

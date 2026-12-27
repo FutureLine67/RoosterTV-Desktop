@@ -274,6 +274,75 @@ internal fun MainAppContent(
         val uriHandler = LocalUriHandler.current
         val coroutineScope = rememberCoroutineScope()
         var selectedTab by rememberSaveable(initialTab) { mutableStateOf(initialTab) }
+        // Rooster TV Connect receiver: bridges remote commands to the Compose navigator/player.
+        DisposableEffect(navController) {
+            val bridge = com.nuvio.app.connect.receiver.ConnectReceiverPlaybackBridge
+            bridge.openHandler = { spec ->
+                coroutineScope.launch {
+                    val launch = PlayerLaunch(
+                        profileId = spec.profileId ?: ProfileRepository.activeProfileId,
+                        title = spec.title,
+                        sourceUrl = spec.streamUrl,
+                        sourceHeaders = spec.headers,
+                        streamType = null,
+                        logo = null,
+                        poster = null,
+                        background = null,
+                        seasonNumber = spec.season,
+                        episodeNumber = spec.episode,
+                        episodeTitle = null,
+                        episodeThumbnail = null,
+                        streamTitle = spec.title,
+                        streamSubtitle = null,
+                        providerName = "Rooster TV Connect",
+                        providerAddonId = null,
+                        contentType = spec.contentType,
+                        videoId = spec.videoId,
+                        parentMetaId = spec.contentId ?: spec.videoId.orEmpty(),
+                        parentMetaType = when (spec.contentType) {
+                            "series" -> "series"
+                            "live" -> "live"
+                            else -> "movie"
+                        },
+                        initialPositionMs = spec.startPositionMs ?: 0L,
+                        initialProgressFraction = null,
+                    )
+                    val launchId = PlayerLaunchStore.put(launch)
+                    com.nuvio.app.features.player.ConnectReceiverLaunchRegistry.add(launchId)
+                    navController.navigate(PlayerRoute(launchId = launchId, title = launch.title))
+                }
+                true
+            }
+            bridge.closeHandler = {
+                if (navController.currentRoute is PlayerRoute) {
+                    navController.popBackStack()
+                    true
+                } else false
+            }
+            bridge.navigationAllowed = {
+                com.nuvio.app.connect.receiver.ConnectReceiverRuntime.state.value.prompt == null
+            }
+            bridge.navigationHandler = { action ->
+                when (action) {
+                    "back" -> if (navController.currentRoute is PlayerRoute) {
+                        navController.popBackStack()
+                        true
+                    } else false
+                    "appHome" -> {
+                        if (navController.currentRoute is PlayerRoute) navController.popBackStack()
+                        selectedTab = AppScreenTab.Home
+                        true
+                    }
+                    else -> false
+                }
+            }
+            onDispose {
+                bridge.openHandler = null
+                bridge.closeHandler = null
+                bridge.navigationHandler = null
+                bridge.navigationAllowed = null
+            }
+        }
         var searchFocusRequestCount by remember { mutableStateOf(0) }
         val homeScrollToTopRequests = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
         val searchScrollToTopRequests = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
@@ -2393,6 +2462,24 @@ internal fun MainAppContent(
                     .align(Alignment.BottomCenter)
                     .zIndex(15f),
             )
+
+            // Rooster TV Connect: receiver guest gate, phone remote host and local prompts.
+            com.nuvio.app.connect.receiver.ConnectReceiverGuestGate(
+                onPlayerRoute = currentRoute is PlayerRoute,
+            )
+            com.nuvio.app.connect.ConnectOverlayHost(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .zIndex(14f),
+                showButton = currentRoute !is PlayerRoute && currentRoute !is StreamRoute && currentRoute !is PartyRoute,
+            )
+            com.nuvio.app.connect.receiver.ConnectReceiverHost(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .zIndex(13f),
+                showButton = false,
+            )
+            com.nuvio.app.connect.receiver.ConnectReceiverPromptHost()
 
             NuvioToastHost(
                 modifier = Modifier

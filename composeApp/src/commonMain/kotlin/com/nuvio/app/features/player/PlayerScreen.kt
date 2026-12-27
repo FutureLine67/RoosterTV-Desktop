@@ -7,6 +7,7 @@ import com.nuvio.app.features.party.PartyMedia
 
 @Composable
 internal fun PlayerScreen(
+    isConnectReceiver: Boolean = false,
     profileId: Int,
     title: String,
     sourceUrl: String,
@@ -52,9 +53,10 @@ internal fun PlayerScreen(
     sourceFromLinkCache: Boolean = false,
     sourceAutoSelected: Boolean = false,
     onNextLiveChannel: (() -> Unit)? = null,
-) = key(parentMetaId) {
+) = key(parentMetaId, launchId) {
     PlayerScreenContent(
         PlayerScreenArgs(
+            isConnectReceiver = isConnectReceiver,
             profileId = profileId,
             title = title,
             sourceUrl = sourceUrl,

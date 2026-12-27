@@ -194,8 +194,8 @@ internal fun PlayerScreenContent(args: PlayerScreenArgs) {
         runtime.p2pSettingsUiState = p2pSettingsUiState
         runtime.p2pStreamingState = p2pStreamingState
         runtime.metaScreenSettingsUiState = metaScreenSettingsUiState
-        runtime.watchedUiState = watchedUiState
-        runtime.watchProgressUiState = watchProgressUiState
+        runtime.watchedUiState = if (args.isConnectReceiver) com.nuvio.app.features.watched.WatchedUiState() else watchedUiState
+        runtime.watchProgressUiState = if (args.isConnectReceiver) com.nuvio.app.features.watchprogress.WatchProgressUiState() else watchProgressUiState
         runtime.sourceStreamsState = sourceStreamsState
         runtime.episodeStreamsRepoState = episodeStreamsRepoState
         runtime.metaUiState = metaUiState
@@ -260,6 +260,7 @@ internal fun PlayerScreenContent(args: PlayerScreenArgs) {
             videoSize = videoSize,
         )
         runtime.BindPlayerRuntimeEffects()
+        runtime.BindConnectPlayerHost()
         runtime.RenderPlayerRuntimeUi(
             partyPanelWidth = partyPanelWidth,
             partyPanelInset = partyPanelInset,

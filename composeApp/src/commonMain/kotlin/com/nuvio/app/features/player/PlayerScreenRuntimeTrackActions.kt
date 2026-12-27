@@ -50,7 +50,7 @@ internal fun PlayerScreenRuntime.updateTrackPreference(
 ) {
     if (parentMetaId.isBlank()) return
     val current = PlayerTrackPreferenceStorage.load(parentMetaId) ?: PersistedPlayerTrackPreference()
-    PlayerTrackPreferenceStorage.save(parentMetaId, update(current))
+    if (!isConnectReceiver) PlayerTrackPreferenceStorage.save(parentMetaId, update(current))
 }
 
 internal fun PlayerScreenRuntime.persistAudioPreference(track: AudioTrack?) {
@@ -102,6 +102,7 @@ internal fun PlayerScreenRuntime.persistAddonSubtitlePreference(subtitle: AddonS
 }
 
 internal fun PlayerScreenRuntime.restorePersistedTrackPreferenceIfNeeded(): Boolean {
+    if (isConnectReceiver) return true
     if (trackPreferenceRestoreApplied) return true
     // A pending carry-over describes the selection playing right now; it wins over the stored
     // preference (same ordering as NuvioTV).

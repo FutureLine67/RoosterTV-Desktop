@@ -1,5 +1,6 @@
 name: Build RoosterTV Linux
 on:
+  workflow_call:
   workflow_dispatch:
   push:
     branches: [release/roostertv-desktop-*]
@@ -32,7 +33,7 @@ jobs:
           printf 'NUVIO_SUPABASE_URL=https://api.roostertv.app\nNUVIO_SUPABASE_ANON_KEY=%s\n' "$BACKEND_KEY" > local.properties
           # Both required JDKs are installed above, so no resolver download is needed.
           sed -i '/org.gradle.toolchains.foojay-resolver-convention/d' settings.gradle.kts
-          ./gradlew :composeApp:packageReleaseDeb -Pcompose.desktop.packaging.checkJdkVendor=false --no-configuration-cache --no-daemon --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx7g -Dfile.encoding=UTF-8' -Pkotlin.compiler.execution.strategy=in-process
+          ./gradlew :composeApp:desktopTest --tests '*ConnectAdvanceSnapshotTest*' --tests '*PlayerNextEpisodeStreamSelectionTest*' :composeApp:packageReleaseDeb -Pcompose.desktop.packaging.checkJdkVendor=false --no-configuration-cache --no-daemon --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx7g -Dfile.encoding=UTF-8' -Pkotlin.compiler.execution.strategy=in-process
       - name: Verify and launch the packaged app under X11
         run: |
           set -euo pipefail

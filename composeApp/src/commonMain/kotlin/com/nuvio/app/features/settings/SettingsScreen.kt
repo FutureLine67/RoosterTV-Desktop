@@ -293,7 +293,10 @@ fun SettingsScreen(
                 .takeIf { it.isEnabledByPolicy() }
                 ?: SettingsPage.Root
         }
-        var currentPage by rememberSaveable(initialPageName) { mutableStateOf(initialPage.name) }
+        var currentPage by remember(initialPageName) { mutableStateOf(initialPage.name) }
+        LaunchedEffect(isSelectedTab) {
+            if (!isSelectedTab) currentPage = SettingsPage.Root.name
+        }
         val scrollToTopRequests = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
         val pageTitles = if (onNavigatePage != null) settingsPageTitles() else emptyMap()
         val page = remember(currentPage) {
@@ -987,12 +990,13 @@ private fun TabletSettingsScreen(
     onCollectionsClick: () -> Unit = {},
     onWatchPartyClick: () -> Unit = {},
 ) {
-    var selectedCategory by rememberSaveable { mutableStateOf(SettingsCategory.Look.name) }
+    var selectedCategory by remember { mutableStateOf(SettingsCategory.You.name) }
     val activeCategory = settingsCategoryForName(selectedCategory)
     val statusBarPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val topOffset = topChromePadding ?: (max(statusBarPadding + 24.dp, 48.dp) + 64.dp)
 
     LaunchedEffect(page) {
+        if (page == SettingsPage.Root) selectedCategory = SettingsCategory.You.name
         if (page.opensInlineOnTablet) {
             selectedCategory = page.category.name
         }
