@@ -37,7 +37,13 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -102,6 +108,17 @@ import kotlin.math.roundToInt
 import com.nuvio.app.core.i18n.localizedEpisodeTitle
 
 private val log = Logger.withTag("SeriesContent")
+
+@Composable
+private fun EpisodeDownloadButton(video: MetaVideo, modifier: Modifier = Modifier) {
+    val onDownload = LocalDetailDownloadAction.current?.onEpisodeClick ?: return
+    if (!AppFeaturePolicy.downloadsEnabled || video.episode == null) return
+    Surface(modifier = modifier, shape = CircleShape, color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)) {
+        IconButton(onClick = { onDownload(video) }, modifier = Modifier.size(36.dp)) {
+            Icon(Icons.Default.Download, contentDescription = "Download episode ${video.episode}", modifier = Modifier.size(20.dp))
+        }
+    }
+}
 
 @Composable
 fun DetailSeriesContent(
@@ -896,6 +913,8 @@ private fun EpisodeHorizontalCard(
                 .padding(metrics.contentPadding),
         )
 
+        EpisodeDownloadButton(video, Modifier.align(Alignment.TopStart).padding(8.dp))
+
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
@@ -1309,6 +1328,7 @@ private fun EpisodeListCard(
                             },
                         ),
                 )
+                EpisodeDownloadButton(video, Modifier.align(Alignment.BottomEnd).padding(8.dp))
             }
 
             Column(

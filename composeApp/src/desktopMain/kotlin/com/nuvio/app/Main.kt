@@ -22,6 +22,8 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.core.deeplink.handleAppUrl
+import com.nuvio.app.core.auth.AuthRepository
+import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.diagnostics.SentryInitializer
 import com.nuvio.app.core.storage.DesktopJnaBootstrap
 import com.nuvio.app.core.storage.DesktopStorage
@@ -66,6 +68,7 @@ import com.nuvio.app.features.settings.windowIcons
 import com.nuvio.app.features.settings.windowsIconPreview
 import java.awt.Desktop
 import java.awt.Color as AwtColor
+import java.security.MessageDigest
 import javax.swing.JComponent
 
 /**
@@ -76,19 +79,37 @@ private fun installIptvPlatform() {
     IptvArchive.format = DesktopCatchupUrlBuilder::build
     IptvApi.readCatalogRows = ::readDesktopIptvCatalog
     IptvApi.readGuideRows = ::readDesktopIptvGuide
-    fun iptvStore() = DesktopStorage.store("iptv_p${ProfileRepository.activeProfileId}")
-    IptvStorage.loadState = {
-        iptvStore().getString("state") ?: if (ProfileRepository.activeProfileId == 1) {
-            // The first profile keeps the file older builds wrote.
-            DesktopStorage.store("iptv").getString("state")
-        } else {
-            null
-        }
+    fun iptvHash(value: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { byte -> (byte.toInt() and 255).toString(16).padStart(2, '0') }.take(32)
     }
-    IptvStorage.saveState = { payload -> iptvStore().putString("state", payload) }
-    val catalog = DesktopCatalogStore(DesktopStorage.rootDir)
-    IptvStorage.loadCatalog = catalog::load
-    IptvStorage.saveCatalog = catalog::save
+    fun iptvOwner(): String? = when (val auth = AuthRepository.state.value) {
+        AuthState.Loading -> null
+        is AuthState.Authenticated -> if (auth.isAnonymous) "guest" else iptvHash(auth.userId)
+        AuthState.Unauthenticated -> "guest"
+    }
+    fun iptvProfile() = ProfileRepository.state.value.activeProfile?.id?.takeIf { it.isNotBlank() }?.let(::iptvHash)
+    fun iptvStore() = iptvOwner()?.let { owner -> iptvProfile()?.let { profile ->
+        DesktopStorage.store("iptv_${owner}_$profile")
+    } }
+    IptvStorage.loadState = {
+        iptvStore()?.getString("state")
+    }
+    IptvStorage.loadLegacyState = {
+        DesktopStorage.store("iptv_p${ProfileRepository.activeProfileId}").getString("state")
+            ?: if (ProfileRepository.activeProfileId == 1) DesktopStorage.store("iptv").getString("state") else null
+    }
+    IptvStorage.saveState = { payload -> iptvStore()?.putString("state", payload) }
+    IptvStorage.saveStateAcknowledged = { payload -> iptvStore()?.putStringCommitted("state", payload) == true }
+    fun iptvCatalog() = iptvOwner()?.let { owner -> iptvProfile()?.let { profile ->
+        DesktopCatalogStore(DesktopStorage.rootDir.resolve("iptv_${owner}_$profile"))
+    } }
+    IptvStorage.loadCatalog = { profile ->
+        if (profile == ProfileRepository.activeProfileId) iptvCatalog()?.load(profile) else null
+    }
+    IptvStorage.saveCatalog = { profile, data ->
+        if (profile == ProfileRepository.activeProfileId) iptvCatalog()?.save(profile, data)
+    }
     val zone = java.time.ZoneId.systemDefault()
     val clock = java.time.format.DateTimeFormatter.ofPattern("h:mm a")
     val calendar = java.time.format.DateTimeFormatter.ofPattern("EEE d MMM, HH:mm")

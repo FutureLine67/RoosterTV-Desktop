@@ -35,6 +35,8 @@ internal data class IptvPlaylist(
     val expiryMs: Long = 0L,
     val maxConnections: Int = 0,
     val activeConnections: Int = 0,
+    /** Account-owned opaque binding for profile channel favorites, independent of local playlist ID. */
+    val favoriteSourceId: String = "",
 ) {
     val isXtream: Boolean get() = kind == IptvSourceKind.XTREAM
 
@@ -215,10 +217,21 @@ internal data class IptvVodDetails(
 
 /** Persistent IPTV setup. Only the user's sources and small preferences are stored. */
 @Serializable
+internal data class IptvPendingFavoriteEdit(
+    val operationId: String,
+    val ownerId: String,
+    val profileId: String,
+    val localChannelKey: String,
+    val favorite: Boolean,
+)
+
+@Serializable
 internal data class IptvPersistedState(
     val playlists: List<IptvPlaylist> = emptyList(),
     val epgSources: List<IptvEpgSource> = emptyList(),
     val favorites: Set<String> = emptySet(),
+    val pendingFavoriteEdits: List<IptvPendingFavoriteEdit> = emptyList(),
+    val favoriteReconciledScope: String? = null,
     val recent: List<String> = emptyList(),
     val hiddenGroups: Set<String> = emptySet(),
     val hiddenChannels: Set<String> = emptySet(),
@@ -243,15 +256,19 @@ internal data class IptvLocalCatalog(
 /** Platform storage for IPTV setup and device-only catalog. */
 internal object IptvStorage {
     var loadState: () -> String? = { null }
+    var loadLegacyState: () -> String? = { null }
     var saveState: (String) -> Unit = {}
+    var saveStateAcknowledged: ((String) -> Boolean)? = null
     var loadCatalog: (Int) -> IptvLocalCatalog? = { null }
     var saveCatalog: (Int, IptvLocalCatalog) -> Unit = { _, _ -> }
 
     fun read(): String? = runCatching { loadState() }.getOrNull()
 
-    fun write(payload: String) {
-        runCatching { saveState(payload) }
-    }
+    fun readLegacy(): String? = runCatching { loadLegacyState() }.getOrNull()
+
+    fun write(payload: String): Boolean = runCatching {
+        saveStateAcknowledged?.invoke(payload) ?: run { saveState(payload); true }
+    }.getOrDefault(false)
 }
 
 internal fun iptvNowMs(): Long = kotlin.time.Clock.System.now().toEpochMilliseconds()

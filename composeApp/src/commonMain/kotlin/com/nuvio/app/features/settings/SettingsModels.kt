@@ -71,6 +71,7 @@ internal enum class SettingsCategory(
     val icon: ImageVector,
 ) {
     You(Res.string.settings_group_you, Icons.Default.Person),
+    Connect(Res.string.rooster_connect_settings_title, Icons.Default.Link),
     Look(Res.string.settings_group_look, Icons.Default.Palette),
     Watch(Res.string.settings_group_watch, Icons.Rounded.PlayArrow),
     Services(Res.string.settings_group_services, Icons.Default.Link),

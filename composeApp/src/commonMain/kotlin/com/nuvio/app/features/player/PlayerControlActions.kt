@@ -75,6 +75,10 @@ internal fun PlayerToolbar(
                 onClick = onSwitchEngineClick,
             )
         }
+        com.nuvio.app.connect.RoosterConnectButton(
+            onClick = { com.nuvio.app.connect.ConnectRuntime.openConnectSheet() },
+            size = 40.dp,
+        )
         if (onPartyClick != null) {
             PlayerAction(
                 description = stringResource(Res.string.party_title),

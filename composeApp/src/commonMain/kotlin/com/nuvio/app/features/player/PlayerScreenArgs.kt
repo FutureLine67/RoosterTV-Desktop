@@ -10,6 +10,7 @@ internal typealias PlayerReleaseBeforeBack = (
 internal typealias PlayerBackRequest = (releaseBeforeBack: PlayerReleaseBeforeBack) -> Unit
 
 internal data class PlayerScreenArgs(
+    val isConnectReceiver: Boolean = false,
     val profileId: Int,
     val title: String,
     val sourceUrl: String,

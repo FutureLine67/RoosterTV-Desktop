@@ -32,9 +32,8 @@ internal fun PlayerScreenRuntime.isAtNextEpisodeThreshold(): Boolean {
         isShortPlaceholderDuration(playbackSnapshot.durationMs)
     ) return false
     // Preload: trigger source fetch before the button appears
-    if (playerSettingsUiState.preloadNextEpisodeSources && !nextEpisodePreloadTriggered && nextEpisodeInfo != null && !isNetworkOffline()) {
-        val preloadLeadMs = maxOf(playerSettingsUiState.streamAutoPlayTimeoutSeconds.toLong() * 1_000L, 10_000L)
-            .coerceAtMost(30_000L)
+    if ((playerSettingsUiState.preloadNextEpisodeSources || playerSettingsUiState.streamAutoPlayNextEpisodeEnabled) && !nextEpisodePreloadTriggered && nextEpisodeInfo != null && !isNetworkOffline()) {
+        val preloadLeadMs = 120_000L.coerceAtMost(playbackSnapshot.durationMs / 2L)
         val shouldPreloadByCard = PlayerNextEpisodeRules.shouldShowNextEpisodeCard(
             positionMs = playbackSnapshot.positionMs + preloadLeadMs,
             durationMs = playbackSnapshot.durationMs,
@@ -341,6 +340,8 @@ internal fun CoroutineScope.launchPlayerNextEpisodeAutoPlay(
 }
 
 internal fun PlayerScreenRuntime.preloadNextEpisodeSources() {
+    // Connect sources are scoped to the sender or explicitly approved receiver source.
+    if (com.nuvio.app.connect.receiver.ConnectReceiverRuntime.state.value.activeSession != null) return
     if (nextEpisodePreloadTriggered) return
     val nextEp = nextEpisodeInfo ?: return
     if (nextEp.hasAired != true) return

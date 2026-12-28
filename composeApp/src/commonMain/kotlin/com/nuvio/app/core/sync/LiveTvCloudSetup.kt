@@ -169,6 +169,7 @@ internal object LiveTvCloudSetupClient {
             put("enabled", JsonPrimitive(playlist.enabled))
             put("importLive", JsonPrimitive(playlist.importLive))
             put("importVod", JsonPrimitive(playlist.importVod))
+            if (playlist.favoriteSourceId.isNotBlank()) put("favoriteSourceId", JsonPrimitive(playlist.favoriteSourceId))
             if (playlist.isXtream) {
                 put("xtreamServer", JsonPrimitive(playlist.server))
                 put("xtreamUsername", JsonPrimitive(playlist.username))
@@ -439,6 +440,7 @@ internal object LiveTvCloudSetupClient {
         @SerialName("xtreamPassword") val xtreamPassword: String = "",
         @SerialName("importLive") val importLive: Boolean = true,
         @SerialName("importVod") val importVod: Boolean = false,
+        @SerialName("favoriteSourceId") val favoriteSourceId: String = "",
         @SerialName("sourceType") val sourceType: String = "",
         @SerialName("addonCatalog") val addonCatalog: String = "",
         @SerialName("stalkerConfig") val stalkerConfig: JsonElement? = null,
@@ -462,6 +464,7 @@ internal object LiveTvCloudSetupClient {
                     enabled = enabled,
                     importLive = importLive,
                     importVod = importVod,
+                    favoriteSourceId = favoriteSourceId,
                 )
             }
             val link = url.trim()
@@ -475,6 +478,7 @@ internal object LiveTvCloudSetupClient {
                     enabled = enabled,
                     importLive = importLive,
                     importVod = importVod,
+                    favoriteSourceId = favoriteSourceId,
                 )
             }
             return null

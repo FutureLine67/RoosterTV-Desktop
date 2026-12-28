@@ -275,7 +275,7 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
     }
 
     LaunchedEffect(playbackSession.videoId) {
-        subtitleDelayMs = PlayerTrackPreferenceStorage.loadSubtitleDelayMs(playbackSession.videoId) ?: 0
+        subtitleDelayMs = if (isConnectReceiver) 0 else PlayerTrackPreferenceStorage.loadSubtitleDelayMs(playbackSession.videoId) ?: 0
         subtitleAutoSyncState = SubtitleAutoSyncUiState()
     }
 
@@ -973,9 +973,10 @@ private fun PlayerScreenRuntime.BindPlayerMetadataAndSkipEffects() {
         ) {
             cancelNextEpisodeAutoPlay()
         }
-        if (shouldShow && !showNextEpisodeCard) {
+        if (shouldShow && (!showNextEpisodeCard ||
+                (playbackSnapshot.isEnded && !nextEpisodeAutoPlaySearching && nextEpisodeAutoPlayCountdown == null))) {
             showNextEpisodeCard = true
-            val autoPlayNextEpisode = playerSettingsUiState.streamAutoPlayNextEpisodeEnabled
+            val autoPlayNextEpisode = playerSettingsUiState.streamAutoPlayNextEpisodeEnabled && playbackSnapshot.isEnded
             val nextEpisodeHasAired = nextEpisodeInfo?.hasAired == true
             when {
                 // Only the party host advances episodes, so guests get neither autoplay nor the prompt.

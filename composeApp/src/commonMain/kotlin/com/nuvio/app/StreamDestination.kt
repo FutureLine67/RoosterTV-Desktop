@@ -1016,6 +1016,8 @@ internal fun StreamDestination(
                     resumePositionMs = launch.resumePositionMs,
                     resumeProgressFraction = launch.resumeProgressFraction,
                     manualSelection = launch.manualSelection,
+                    downloadMode = launch.downloadMode,
+                    onDownloadAccepted = onBack,
                     startFromBeginning = launch.startFromBeginning,
                     onStreamSelected = { stream, resolvedResumePositionMs, resolvedResumeProgressFraction ->
                         openSelectedStream(

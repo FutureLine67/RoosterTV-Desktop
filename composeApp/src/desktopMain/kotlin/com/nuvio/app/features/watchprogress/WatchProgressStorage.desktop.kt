@@ -11,4 +11,7 @@ internal actual object WatchProgressStorage {
     actual fun savePayload(profileId: Int, payload: String) {
         store.putString("watch_progress_$profileId", payload)
     }
+
+    actual fun savePayloadDurable(profileId: Int, payload: String): Boolean =
+        runCatching { store.putString("watch_progress_$profileId", payload); true }.getOrDefault(false)
 }

@@ -89,6 +89,12 @@ internal class PlayerScreenRuntime(
     args: PlayerScreenArgs,
 ) {
     var args by mutableStateOf(args)
+    val isConnectReceiver: Boolean get() = args.isConnectReceiver
+    val connectReceiverItem = if (args.isConnectReceiver) {
+        com.nuvio.app.connect.receiver.ConnectReceiverRuntime.state.value.activeSession?.let {
+            it.sessionId to it.itemId
+        }
+    } else null
 
     val title: String get() = args.title
     val profileId: Int get() = args.profileId
@@ -197,7 +203,7 @@ internal class PlayerScreenRuntime(
     var activeSubtitleExtras by mutableStateOf(args.subtitleExtras)
     // A launch position made from a provider's runtime is replaced by the percentage it stands for,
     // which the first seek places on the stream's own duration.
-    private val percentOnlyResumeFraction = WatchProgressRepository.progressForVideo(
+    private val percentOnlyResumeFraction = if (args.isConnectReceiver) null else WatchProgressRepository.progressForVideo(
         videoId = videoId ?: parentMetaId,
         parentMetaId = parentMetaId,
         seasonNumber = seasonNumber,
@@ -208,6 +214,10 @@ internal class PlayerScreenRuntime(
     )
     var activeInitialProgressFraction by mutableStateOf(percentOnlyResumeFraction ?: initialProgressFraction)
     var shouldPlay by mutableStateOf(true)
+    // Rooster TV Connect phone-side handoff state.
+    var connectCutoverReleased by mutableStateOf(false)
+    var connectResumeAfterCutover by mutableStateOf(false)
+    var connectResumePositionMs by mutableStateOf(0L)
     var resizeMode by mutableStateOf(playerSettingsUiState.resizeMode.supportedOnCurrentPlatform())
     var layoutSize by mutableStateOf(IntSize.Zero)
     var playbackSnapshot by mutableStateOf(PlayerPlaybackSnapshot())

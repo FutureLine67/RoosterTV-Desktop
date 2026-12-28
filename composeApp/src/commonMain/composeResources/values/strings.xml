@@ -678,6 +678,8 @@
     <string name="downloads_delete_title">Delete %1$s?</string>
     <string name="downloads_downloading_count">%1$d downloading</string>
     <string name="downloads_empty_message">Long-press a stream and choose Download file to watch it offline.</string>
+    <string name="streams_download_no_sources">No download sources found</string>
+    <string name="streams_download_no_sources_message">Try another provider or refresh this list.</string>
     <string name="downloads_empty_title">No downloads yet</string>
     <string name="downloads_open_directory">Open downloads folder</string>
     <string name="downloads_open_directory_failed">Couldn&apos;t open downloads folder</string>
@@ -2768,4 +2770,5 @@
     </plurals>
     <string name="player_android_libmpv_output_gpu_next_desc">Modern libmpv renderer with higher quality processing.</string>
     <string name="player_android_libmpv_output_gpu_desc">Compatibility renderer for devices that have issues with GPU next.</string>
+    <string name="rooster_connect_settings_title">Rooster TV Connect</string>
 </resources>

@@ -22,8 +22,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -60,6 +63,8 @@ internal data class IptvUiState(
     val vodstackSearchItems: List<IptvVodItem> = emptyList(),
     val vodstackSearchKey: String = "",
     val favorites: Set<String> = emptySet(),
+    val pendingFavoriteEdits: List<IptvPendingFavoriteEdit> = emptyList(),
+    val favoriteReconciledScope: String? = null,
     val recent: List<String> = emptyList(),
     val hiddenGroups: Set<String> = emptySet(),
     val hiddenChannels: Set<String> = emptySet(),
@@ -138,6 +143,10 @@ internal object IptvRepository {
 
     private var initialized = false
     private var loadedProfile: Int? = null
+    private var loadedOwner: String? = null
+    private var loadedProfileIdentity: String? = null
+    private var authWatcher: Job? = null
+    private var profileWatcher: Job? = null
     private var refreshJob: Job? = null
     private var guideJob: Job? = null
     private var refreshQueued = false
@@ -150,19 +159,78 @@ internal object IptvRepository {
     private var vodstackSearchJob: Job? = null
     private var vodstackSignature: String? = null
     private var vodstackGeneration = 0
+    private val favoriteSyncMutex = Mutex()
+    private var favoriteSyncJob: Job? = null
+    private val favoriteCursors = mutableMapOf<Pair<String, String>, Long>()
+    private val favoriteRemote = mutableMapOf<Pair<String, String>, MutableMap<Pair<String, String>, Boolean>>()
+    private val favoriteSignatures = mutableMapOf<Pair<String, String>, String>()
+    private val favoriteRegisteredSources = mutableSetOf<Pair<String, String>>()
+    private val favoriteUuid = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
     /** Replaced in tests so the account read can be checked without a network call. */
     internal var cloudSetupLoader: suspend (Int) -> LiveTvCloudSetup? = { LiveTvCloudSetupClient.load(it) }
 
+    private fun storageOwner(): String? = when (val auth = AuthRepository.state.value) {
+        AuthState.Loading -> null
+        is AuthState.Authenticated -> if (auth.isAnonymous) "guest" else auth.userId
+        AuthState.Unauthenticated -> "guest"
+    }
+
+    private fun storageProfileIdentity(): String? =
+        ProfileRepository.state.value.activeProfile?.id?.takeIf { it.isNotBlank() }
+
+    private fun watchAccount() {
+        if (authWatcher?.isActive == true) return
+        authWatcher = scope.launch {
+            AuthRepository.state.collect {
+                if (storageOwner() != loadedOwner) reloadForProfile()
+            }
+        }
+    }
+
+    private fun watchProfileIdentity() {
+        if (profileWatcher?.isActive == true) return
+        profileWatcher = scope.launch {
+            ProfileRepository.state.collect {
+                if (storageProfileIdentity() != loadedProfileIdentity) reloadForProfile()
+            }
+        }
+    }
+
     fun ensureLoaded() {
+        val owner = storageOwner()
+        val profileIdentity = storageProfileIdentity()
+        if (owner == null || profileIdentity == null) {
+            if (initialized) reloadForProfile()
+            watchAccount()
+            watchProfileIdentity()
+            return
+        }
         if (initialized) {
-            if (loadedProfile != ProfileRepository.activeProfileId) reloadForProfile()
+            if (loadedProfile != ProfileRepository.activeProfileId || loadedOwner != owner ||
+                loadedProfileIdentity != profileIdentity) reloadForProfile()
             return
         }
         loadedProfile = ProfileRepository.activeProfileId
+        loadedOwner = owner
+        loadedProfileIdentity = profileIdentity
         initialized = true
+        watchAccount()
+        watchProfileIdentity()
+        if (favoriteSyncJob?.isActive != true) favoriteSyncJob = scope.launch {
+            while (true) {
+                try { syncProfileFavorites() }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { /* Keep local edits for the next sync attempt. */ }
+                delay(30_000L)
+            }
+        }
         watchVodStack()
         val persisted = readPersisted()
+        if (loadedOwner != storageOwner() || loadedProfileIdentity != storageProfileIdentity()) {
+            reloadForProfile()
+            return
+        }
         if (persisted == null) {
             _state.update { it.copy(loaded = true) }
             // A new install has no local file. The account setup is then the only place
@@ -175,6 +243,10 @@ internal object IptvRepository {
         val catalog = runCatching {
             IptvStorage.loadCatalog(ProfileRepository.activeProfileId)
         }.getOrNull()
+        if (loadedOwner != storageOwner() || loadedProfileIdentity != storageProfileIdentity()) {
+            reloadForProfile()
+            return
+        }
         val enabledIds = persisted.playlists.filter { it.enabled }.map { it.id }.toSet()
         val channels = catalog?.channels.orEmpty().filter { it.playlistId in enabledIds }
         val guideIds = channels.mapNotNull { it.epgChannelId }.toSet()
@@ -186,6 +258,8 @@ internal object IptvRepository {
                 playlists = persisted.playlists,
                 epgSources = persisted.epgSources,
                 favorites = persisted.favorites,
+                pendingFavoriteEdits = persisted.pendingFavoriteEdits,
+                favoriteReconciledScope = persisted.favoriteReconciledScope,
                 recent = persisted.recent,
                 hiddenGroups = persisted.hiddenGroups,
                 hiddenChannels = persisted.hiddenChannels,
@@ -232,6 +306,8 @@ internal object IptvRepository {
         vodstackWatcher = null
         vodstackSignature = null
         initialized = false
+        loadedOwner = null
+        loadedProfileIdentity = null
         _state.value = IptvUiState()
         ensureLoaded()
     }
@@ -241,6 +317,9 @@ internal object IptvRepository {
      * same account copy, so a source or guide added there appears here too.
      */
     internal suspend fun pullCloudSetup(profileId: Int = ProfileRepository.activeProfileId) {
+        val owner = storageOwner() ?: return
+        val profileIdentity = storageProfileIdentity() ?: return
+        if (owner == "guest" || loadedOwner != owner || loadedProfileIdentity != profileIdentity) return
         val showLoading = _state.value.playlists.isEmpty() && _state.value.epgSources.isEmpty()
         if (showLoading) {
             _state.update { it.copy(status = "Loading your IPTV setup from the server…") }
@@ -249,6 +328,8 @@ internal object IptvRepository {
             cloudSetupLoader(profileId)
         } catch (error: Throwable) {
             if (error is kotlinx.coroutines.CancellationException) throw error
+            if (storageOwner() != owner || loadedOwner != owner ||
+                storageProfileIdentity() != profileIdentity || loadedProfileIdentity != profileIdentity) return
             if (showLoading) {
                 _state.update {
                     it.copy(
@@ -259,7 +340,9 @@ internal object IptvRepository {
             }
             return
         }
-        if (setup == null || ProfileRepository.activeProfileId != profileId) {
+        if (setup == null || ProfileRepository.activeProfileId != profileId ||
+            storageOwner() != owner || loadedOwner != owner ||
+            storageProfileIdentity() != profileIdentity || loadedProfileIdentity != profileIdentity) {
             if (showLoading) _state.update { it.copy(status = null) }
             return
         }
@@ -267,6 +350,11 @@ internal object IptvRepository {
     }
 
     /** Cloud sources win; a source this computer added and the account does not have is kept. */
+    private fun sameFavoriteProvider(a: IptvPlaylist, b: IptvPlaylist): Boolean =
+        a.kind == b.kind && if (a.isXtream) {
+            a.server == b.server && a.username == b.username
+        } else a.m3uUrl == b.m3uUrl
+
     private fun applyCloudSetup(cloudPlaylists: List<IptvPlaylist>, cloudGuides: List<IptvEpgSource>) {
         val current = _state.value
         if (cloudPlaylists.isEmpty() && cloudGuides.isEmpty()) {
@@ -281,6 +369,9 @@ internal object IptvRepository {
                 cloudPlaylists.map { cloud ->
                     localById[cloud.id]?.let { local ->
                         cloud.copy(
+                            favoriteSourceId = cloud.favoriteSourceId.ifBlank {
+                                local.favoriteSourceId.takeIf { sameFavoriteProvider(local, cloud) }.orEmpty()
+                            },
                             expiryMs = local.expiryMs,
                             maxConnections = local.maxConnections,
                             activeConnections = local.activeConnections,
@@ -430,11 +521,21 @@ internal object IptvRepository {
      */
     fun exportForSync(): String? {
         if (!initialized) ensureLoaded()
+        if (loadedOwner == null || loadedOwner != storageOwner() ||
+            loadedProfileIdentity == null || loadedProfileIdentity != storageProfileIdentity()) return null
         val state = _state.value
         if (state.playlists.isEmpty() && state.epgSources.isEmpty()) {
-            return IptvStorage.read()
+            return IptvStorage.read()?.let { raw ->
+                runCatching {
+                    json.encodeToString(json.decodeFromString<IptvPersistedState>(raw).copy(
+                        pendingFavoriteEdits = emptyList(), favoriteReconciledScope = null,
+                    ))
+                }.getOrNull()
+            }
         }
-        return runCatching { json.encodeToString(persistedSnapshot(state)) }.getOrNull()
+        return runCatching { json.encodeToString(persistedSnapshot(state).copy(
+            pendingFavoriteEdits = emptyList(), favoriteReconciledScope = null,
+        )) }.getOrNull()
     }
 
     /**
@@ -443,14 +544,31 @@ internal object IptvRepository {
      * kind, so an older or partial payload cannot delete playlists by accident.
      */
     fun applyAccountSetup(payload: String) {
+        if (!initialized || loadedOwner != storageOwner() || loadedProfileIdentity != storageProfileIdentity()) ensureLoaded()
+        if (loadedOwner == null || loadedOwner != storageOwner() ||
+            loadedProfileIdentity == null || loadedProfileIdentity != storageProfileIdentity()) return
         val restored = runCatching {
             json.decodeFromString<IptvPersistedState>(payload)
         }.getOrNull() ?: return
         val current = _state.value
+        val favoriteOwner = favoriteScope()
+        val reconciled = favoriteOwner != null && current.favoriteReconciledScope == "${favoriteOwner.first}/${favoriteOwner.second}"
+        val effectiveFavorites = if (reconciled) current.favorites else restored.favorites.toMutableSet().also { favorites ->
+            favoriteOwner?.let { owner ->
+                current.pendingFavoriteEdits.filter { it.ownerId == owner.first && it.profileId == owner.second }.forEach { edit ->
+                    if (edit.favorite) favorites += edit.localChannelKey else favorites -= edit.localChannelKey
+                }
+            }
+        }
         val remoteHasPlaylists = restored.playlists.isNotEmpty()
         val remoteHasGuides = restored.epgSources.isNotEmpty()
         val effectivePlaylists = when {
-            remoteHasPlaylists -> restored.playlists
+            remoteHasPlaylists -> restored.playlists.map { incoming ->
+                val previous = current.playlists.firstOrNull { it.id == incoming.id }
+                if (incoming.favoriteSourceId.isBlank() && previous != null && sameFavoriteProvider(previous, incoming))
+                    incoming.copy(favoriteSourceId = previous.favoriteSourceId)
+                else incoming
+            }
             remoteHasGuides -> current.playlists
             else -> emptyList()
         }
@@ -462,7 +580,7 @@ internal object IptvRepository {
         if (
             current.playlists == effectivePlaylists &&
             current.epgSources == effectiveGuides &&
-            current.favorites == restored.favorites &&
+            current.favorites == effectiveFavorites &&
             current.hiddenGroups == restored.hiddenGroups &&
             current.hiddenChannels == restored.hiddenChannels &&
             current.streamFormat == restored.streamFormat
@@ -495,7 +613,10 @@ internal object IptvRepository {
             loaded = true,
             playlists = effectivePlaylists,
             epgSources = effectiveGuides,
-            favorites = restored.favorites,
+            favorites = effectiveFavorites,
+            // Outbound edits are local delivery state, not part of a remote setup snapshot.
+            pendingFavoriteEdits = current.pendingFavoriteEdits,
+            favoriteReconciledScope = current.favoriteReconciledScope,
             recent = restored.recent,
             hiddenGroups = restored.hiddenGroups,
             hiddenChannels = restored.hiddenChannels,
@@ -588,24 +709,27 @@ internal object IptvRepository {
         }
     }
 
-    private fun savePlaylist(playlist: IptvPlaylist, apply: () -> Unit) {
-        val fields = buildJsonObject {
-            put("id", playlist.id)
-            put("name", playlist.name)
-            put("enabled", playlist.enabled)
-            put("importLive", playlist.importLive)
-            put("importVod", playlist.importVod)
-            put("userAgent", playlist.userAgent)
-            put("url", playlist.m3uUrl)
-            if (playlist.isXtream) {
-                put("xtreamServer", playlist.server)
-                put("xtreamUsername", playlist.username)
-                put("xtreamPassword", playlist.password)
-            }
+    private fun playlistCloudFields(playlist: IptvPlaylist): JsonObject = buildJsonObject {
+        put("id", playlist.id)
+        put("name", playlist.name)
+        put("enabled", playlist.enabled)
+        put("importLive", playlist.importLive)
+        put("importVod", playlist.importVod)
+        if (playlist.favoriteSourceId.isNotBlank()) put("favoriteSourceId", playlist.favoriteSourceId)
+        put("userAgent", playlist.userAgent)
+        put("url", playlist.m3uUrl)
+        if (playlist.isXtream) {
+            put("xtreamServer", playlist.server)
+            put("xtreamUsername", playlist.username)
+            put("xtreamPassword", playlist.password)
         }
-        changeSource("playlists", playlist.id, fields, apply)
     }
 
+    private fun savePlaylist(playlist: IptvPlaylist, apply: () -> Unit) {
+        changeSource("playlists", playlist.id, playlistCloudFields(playlist), apply)
+    }
+
+    @OptIn(kotlin.uuid.ExperimentalUuidApi::class)
     private fun addXtreamPlaylist(
         server: String,
         username: String,
@@ -627,6 +751,7 @@ internal object IptvRepository {
                 password = password,
                 importLive = importLive,
                 importVod = importVod,
+                favoriteSourceId = kotlin.uuid.Uuid.random().toString(),
             )
             val bundle = runCatching { IptvApi.loadPlaylist(playlist) }
             bundle.onFailure { error ->
@@ -662,6 +787,7 @@ internal object IptvRepository {
         }
     }
 
+    @OptIn(kotlin.uuid.ExperimentalUuidApi::class)
     fun addM3u(name: String, url: String, userAgent: String) {
         val link = IptvLinks.tidy(url)
         if (link.isBlank()) {
@@ -676,6 +802,7 @@ internal object IptvRepository {
             userAgent = userAgent.trim(),
             importLive = true,
             importVod = true,
+            favoriteSourceId = kotlin.uuid.Uuid.random().toString(),
         )
         savePlaylist(playlist) {
             _state.update { state ->
@@ -997,14 +1124,227 @@ internal object IptvRepository {
         _state.update { it.copy(selectedChannelKey = channel.key) }
     }
 
-    fun toggleFavorite(channel: IptvChannel) {
+    private fun favoriteScope(): Pair<String, String>? {
+        val account = (AuthRepository.state.value as? AuthState.Authenticated)?.takeUnless { it.isAnonymous }
+            ?: return null
+        if (loadedProfile != ProfileRepository.activeProfileId || loadedOwner != storageOwner() ||
+            loadedProfileIdentity != storageProfileIdentity() || !_state.value.loaded) return null
+        val profileId = ProfileRepository.state.value.activeProfile?.id?.takeIf { it.isNotBlank() }
+            ?: return null
+        return account.userId to profileId
+    }
+
+    private fun removeFavoriteEdit(operationId: String, ownerScope: Pair<String, String>): Boolean {
+        if (favoriteScope() != ownerScope) return false
+        val removed = _state.value.pendingFavoriteEdits.firstOrNull {
+            it.operationId == operationId && it.ownerId == ownerScope.first && it.profileId == ownerScope.second
+        } ?: return false
+        _state.update { it.copy(pendingFavoriteEdits = it.pendingFavoriteEdits.filterNot { row -> row.operationId == operationId }) }
+        if (persist()) return true
         _state.update { state ->
-            val favorites = if (channel.key in state.favorites) {
+            if (favoriteScope() != ownerScope || state.pendingFavoriteEdits.any { it.localChannelKey == removed.localChannelKey }) state
+            else state.copy(pendingFavoriteEdits = state.pendingFavoriteEdits + removed)
+        }
+        return false
+    }
+
+    @OptIn(kotlin.uuid.ExperimentalUuidApi::class)
+    private fun rebaseFavoriteEdit(operationId: String, ownerScope: Pair<String, String>): String? {
+        if (favoriteScope() != ownerScope) return null
+        val replacement = kotlin.uuid.Uuid.random().toString()
+        var original: IptvPendingFavoriteEdit? = null
+        _state.update { state ->
+            state.copy(pendingFavoriteEdits = state.pendingFavoriteEdits.map { row ->
+                if (row.operationId == operationId && row.ownerId == ownerScope.first && row.profileId == ownerScope.second) {
+                    original = row
+                    row.copy(operationId = replacement)
+                } else row
+            })
+        }
+        if (original == null) return null
+        if (persist()) return replacement
+        _state.update { state ->
+            state.copy(pendingFavoriteEdits = state.pendingFavoriteEdits.map { row ->
+                if (row.operationId == replacement) original!! else row
+            })
+        }
+        return null
+    }
+
+    @OptIn(kotlin.uuid.ExperimentalUuidApi::class)
+    private suspend fun syncProfileFavorites() = favoriteSyncMutex.withLock {
+        val ownerScope = favoriteScope() ?: return@withLock
+        val snapshot = _state.value
+        if (snapshot.channels.isEmpty()) return@withLock
+        val sources = snapshot.playlists.associateBy { it.id }
+        val bindings = mutableMapOf<String, String>()
+        for ((localId, source) in sources) {
+            if (!source.importLive) continue
+            val fallback = PortableFavoriteIdentity.sourceId(ownerScope.first, localId)
+            val preferred = source.favoriteSourceId.takeIf { favoriteUuid.matches(it) } ?: fallback
+            val accepted = if ((ownerScope.first to preferred) in favoriteRegisteredSources) true else try { ProfileFavoriteApi.registerSource(preferred, source.name) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { false }
+            if (accepted) {
+                favoriteRegisteredSources += (ownerScope.first to preferred)
+                bindings[localId] = preferred
+            } else if (preferred != fallback) {
+                val fallbackAccepted = if ((ownerScope.first to fallback) in favoriteRegisteredSources) true else try { ProfileFavoriteApi.registerSource(fallback, source.name) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { false }
+                if (fallbackAccepted) {
+                    favoriteRegisteredSources += (ownerScope.first to fallback)
+                    bindings[localId] = fallback
+                }
+            }
+        }
+        if (bindings.isEmpty()) return@withLock
+        val digests = PortableFavoriteIdentity.channelDigests(snapshot.channels)
+        val bound = snapshot.channels.mapNotNull { channel ->
+            val sourceId = bindings[channel.playlistId] ?: return@mapNotNull null
+            val digest = digests[channel.key] ?: return@mapNotNull null
+            channel.key to (sourceId to digest)
+        }.toMap()
+        if (bound.isEmpty()) return@withLock
+        val cursorKey = ownerScope
+        val signature = bound.toSortedMap().entries.joinToString("\n") { (key, identity) ->
+            "$key:${identity.first}:${identity.second}"
+        }
+        if (favoriteSignatures[cursorKey] != signature) {
+            favoriteCursors.remove(cursorKey)
+            favoriteRemote.remove(cursorKey)
+            favoriteSignatures[cursorKey] = signature
+        }
+        val registered = bindings.values.toSet()
+        val pending = _state.value.pendingFavoriteEdits.filter {
+            it.ownerId == ownerScope.first && it.profileId == ownerScope.second
+        }
+        for (edit in pending) {
+            if (favoriteScope() != ownerScope) return@withLock
+            val (sourceId, digest) = bound[edit.localChannelKey] ?: continue
+            if (sourceId !in registered) continue
+            var current = try { ProfileFavoriteApi.readItem(ownerScope.second, sourceId, digest) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { null } ?: continue
+            if (current.first == edit.favorite) {
+                if (!removeFavoriteEdit(edit.operationId, ownerScope)) return@withLock
+                continue
+            }
+            var saved = false
+            var operationId = edit.operationId
+            repeat(2) {
+                if (saved || favoriteScope() != ownerScope) return@repeat
+                val result = try { ProfileFavoriteApi.write(ownerScope.second, operationId, sourceId, digest, edit.favorite, current.second) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { null }
+                when (result) {
+                    is ProfileFavoriteWrite.Saved -> saved = true
+                    ProfileFavoriteWrite.Conflict -> {
+                        current = try { ProfileFavoriteApi.readItem(ownerScope.second, sourceId, digest) }
+                        catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) { null } ?: return@repeat
+                        if (current.first == edit.favorite) saved = true
+                        else operationId = rebaseFavoriteEdit(operationId, ownerScope) ?: return@withLock
+                    }
+                    else -> Unit
+                }
+            }
+            if (saved && !removeFavoriteEdit(operationId, ownerScope)) return@withLock
+        }
+        if (favoriteScope() != ownerScope) return@withLock
+        val startingCursor = favoriteCursors[cursorKey] ?: 0L
+        var cursor = startingCursor
+        val remote = favoriteRemote.getOrPut(cursorKey) { mutableMapOf() }
+        var hasMore: Boolean
+        do {
+            val page = try { ProfileFavoriteApi.readState(ownerScope.second, cursor) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { null } ?: return@withLock
+            page.rows.forEach { row -> if (row.sourceId in registered) remote[row.sourceId to row.channelDigest] = row.favorite }
+            if (page.hasMore && page.nextCursor <= cursor) return@withLock
+            cursor = page.nextCursor
+            hasMore = page.hasMore
+        } while (hasMore)
+        if (favoriteScope() != ownerScope) return@withLock
+        if (startingCursor == 0L) {
+            val pendingKeys = _state.value.pendingFavoriteEdits.filter {
+                it.ownerId == ownerScope.first && it.profileId == ownerScope.second
+            }.mapTo(HashSet()) { it.localChannelKey }
+            for (key in _state.value.favorites) {
+                val identity = bound[key] ?: continue
+                if (identity.first !in registered || identity in remote || key in pendingKeys) continue
+                if (_state.value.pendingFavoriteEdits.size >= 5000) return@withLock
+                _state.update { state ->
+                    state.copy(pendingFavoriteEdits = state.pendingFavoriteEdits + IptvPendingFavoriteEdit(
+                        operationId = kotlin.uuid.Uuid.random().toString(), ownerId = ownerScope.first,
+                        profileId = ownerScope.second, localChannelKey = key, favorite = true,
+                    ))
+                }
+                pendingKeys += key
+                if (!persist()) return@withLock
+            }
+        }
+        if (favoriteScope() != ownerScope) return@withLock
+        var favoriteChanged = false
+        _state.update { state ->
+            val pendingKeys = state.pendingFavoriteEdits.filter {
+                it.ownerId == ownerScope.first && it.profileId == ownerScope.second
+            }.mapTo(HashSet()) { it.localChannelKey }
+            val next = state.favorites.toMutableSet()
+            bound.forEach { (key, identity) ->
+                if (key !in pendingKeys && identity.first in registered) when (remote[identity]) {
+                    true -> next += key
+                    false -> next -= key
+                    null -> Unit
+                }
+            }
+            if (next == state.favorites) state else {
+                favoriteChanged = true
+                state.copy(favorites = next)
+            }
+        }
+        if (favoriteChanged && !persist()) return@withLock
+        if (favoriteScope() != ownerScope) return@withLock
+        _state.update { it.copy(favoriteReconciledScope = "${ownerScope.first}/${ownerScope.second}") }
+        if (!persist()) return@withLock
+        favoriteCursors[cursorKey] = cursor
+    }
+
+    @OptIn(kotlin.uuid.ExperimentalUuidApi::class)
+    fun toggleFavorite(channel: IptvChannel) {
+        if (!initialized || loadedOwner != storageOwner() || loadedProfileIdentity != storageProfileIdentity()) ensureLoaded()
+        val signedIn = (AuthRepository.state.value as? AuthState.Authenticated)?.isAnonymous == false
+        val scope = favoriteScope()
+        if (signedIn && scope == null) {
+            showError("Live TV is changing profiles. Try favoriting this channel again.")
+            return
+        }
+        _state.update { state ->
+            var queueFull = false
+            val desired = channel.key !in state.favorites
+            val favorites = if (!desired) {
                 state.favorites - channel.key
             } else {
                 state.favorites + channel.key
             }
-            state.copy(favorites = favorites)
+            val pending = if (scope == null) state.pendingFavoriteEdits else {
+                val (owner, profileId) = scope
+                val remaining = state.pendingFavoriteEdits.filterNot {
+                    it.ownerId == owner && it.profileId == profileId && it.localChannelKey == channel.key
+                }
+                if (remaining.size >= 5000) {
+                    queueFull = true
+                    state.pendingFavoriteEdits
+                } else remaining + IptvPendingFavoriteEdit(
+                    operationId = kotlin.uuid.Uuid.random().toString(), ownerId = owner,
+                    profileId = profileId, localChannelKey = channel.key, favorite = desired,
+                )
+            }
+            state.copy(
+                favorites = favorites,
+                pendingFavoriteEdits = pending,
+                error = if (queueFull) "Channel favorite sync is full on this device. Try again after reconnecting." else state.error,
+            )
         }
         persist()
     }
@@ -1101,11 +1441,42 @@ internal object IptvRepository {
     }
 
     /** Restores a setup copied from another install (or from this one before a reset). */
+    @OptIn(kotlin.uuid.ExperimentalUuidApi::class)
     fun importSetup(payload: String) {
+        if (!initialized || loadedOwner != storageOwner() || loadedProfileIdentity != storageProfileIdentity()) ensureLoaded()
+        if (loadedOwner == null || loadedOwner != storageOwner() ||
+            loadedProfileIdentity == null || loadedProfileIdentity != storageProfileIdentity()) {
+            showError("Choose a profile before restoring Live TV.")
+            return
+        }
         val restored = runCatching { json.decodeFromString<IptvPersistedState>(payload) }.getOrNull()
         if (restored == null) {
             showError("That text is not a Rooster TV setup.")
             return
+        }
+        val before = _state.value
+        val oldGuideUpdated = guideUpdatedMs
+        val scope = favoriteScope()
+        val signedIn = (AuthRepository.state.value as? AuthState.Authenticated)?.isAnonymous == false
+        if (signedIn && scope == null) {
+            showError("Live TV is changing profiles. Try restoring the setup again.")
+            return
+        }
+        val desired = (restored.favorites.filter(String::isNotBlank).map { it to true } +
+            (before.favorites - restored.favorites).filter(String::isNotBlank).map { it to false }).toMap()
+        val pending = if (scope == null) before.pendingFavoriteEdits else {
+            val (owner, profile) = scope
+            val retained = before.pendingFavoriteEdits.filterNot { row ->
+                row.ownerId == owner && row.profileId == profile && row.localChannelKey in desired
+            }
+            if (retained.size + desired.size > 5000) {
+                showError("There are too many favorites to sync from this setup. Try again after pending changes finish.")
+                return
+            }
+            retained + desired.map { (key, favorite) -> IptvPendingFavoriteEdit(
+                operationId = kotlin.uuid.Uuid.random().toString(), ownerId = owner,
+                profileId = profile, localChannelKey = key, favorite = favorite,
+            ) }
         }
         guideUpdatedMs = restored.guideUpdatedMs
         _state.update { state ->
@@ -1113,6 +1484,7 @@ internal object IptvRepository {
                 playlists = restored.playlists,
                 epgSources = restored.epgSources,
                 favorites = restored.favorites,
+                pendingFavoriteEdits = pending,
                 recent = restored.recent,
                 hiddenGroups = restored.hiddenGroups,
                 hiddenChannels = restored.hiddenChannels,
@@ -1125,7 +1497,39 @@ internal object IptvRepository {
                 error = null,
             )
         }
-        persist()
+        if (!persist()) {
+            guideUpdatedMs = oldGuideUpdated
+            _state.value = before.copy(error = "Could not save this Live TV setup on the device. Try again.")
+            return
+        }
+        val cloudOwner = LiveTvCloudSetupClient.setupOwner()
+        if (cloudOwner != null && (restored.playlists.isNotEmpty() || restored.epgSources.isNotEmpty())) {
+            val profile = ProfileRepository.activeProfileId
+            val profileIdentity = loadedProfileIdentity
+            scope.launch {
+                try {
+                    LiveTvCloudSetupClient.saveProfileSettings(cloudOwner, profile) { data ->
+                        var patched = data
+                        restored.playlists.forEach { playlist ->
+                            patched = patchSource(patched, "playlists", playlist.id, playlistCloudFields(playlist))
+                        }
+                        restored.epgSources.forEach { guide ->
+                            patched = patchSource(patched, "epg_sources", guide.id, buildJsonObject {
+                                put("id", guide.id); put("name", guide.name); put("url", guide.url); put("enabled", guide.enabled)
+                            })
+                        }
+                        patched
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    if (cloudOwner == LiveTvCloudSetupClient.setupOwner() &&
+                        profileIdentity == storageProfileIdentity()) {
+                        showError("The setup is saved on this device, but its sources could not sync to RoosterTV. Try restoring it again when connected.")
+                    }
+                }
+            }
+        }
         refreshAll()
     }
 
@@ -1393,6 +1797,23 @@ internal object IptvRepository {
         persist()
     }
 
+    /** Bring recognized TV history into Recent without changing the desktop's selected channel. */
+    fun mergeConnectRecentDurably(profileId: Int, keysNewestFirst: List<String>): Boolean {
+        if (loadedProfile != profileId || profileId != ProfileRepository.activeProfileId ||
+            loadedOwner != storageOwner() || loadedProfileIdentity != storageProfileIdentity() ||
+            !_state.value.loaded) return false
+        val state = _state.value
+        val visible = state.channelsIn(IptvGroup.ALL, null).mapTo(HashSet()) { it.key }
+        val remote = keysNewestFirst.filter { it in visible }.distinct()
+        if (remote.isEmpty()) return keysNewestFirst.isEmpty()
+        val unseen = remote.filterNot { it in state.recent }
+        if (unseen.isEmpty()) return true
+        _state.update { current ->
+            current.copy(recent = (unseen + current.recent).distinct().take(RECENT_LIMIT))
+        }
+        return persist()
+    }
+
     private fun headersFor(playlist: IptvPlaylist): Map<String, String> =
         if (playlist.kind == IptvSourceKind.M3U && playlist.userAgent.isNotBlank()) {
             mapOf("User-Agent" to playlist.userAgent)
@@ -1407,14 +1828,21 @@ internal object IptvRepository {
         return runCatching { json.decodeFromString<IptvPersistedState>(payload) }.getOrNull()
     }
 
-    private fun persist() {
-        val encoded = runCatching { json.encodeToString(persistedSnapshot(_state.value)) }.getOrNull() ?: return
-        IptvStorage.write(encoded)
+    private fun persist(): Boolean {
+        if (loadedProfile != ProfileRepository.activeProfileId || loadedOwner != storageOwner() ||
+            loadedProfileIdentity != storageProfileIdentity()) return false
+        val encoded = runCatching { json.encodeToString(persistedSnapshot(_state.value)) }.getOrNull() ?: return false
+        val saved = IptvStorage.write(encoded)
+        if (!saved) {
+            _state.update { it.copy(error = "Could not save IPTV changes on this device. Please retry.") }
+        }
+        return saved
     }
 
     private fun persistCatalog() {
         val profile = loadedProfile ?: return
-        if (profile != ProfileRepository.activeProfileId) return
+        if (profile != ProfileRepository.activeProfileId || loadedOwner != storageOwner() ||
+            loadedProfileIdentity != storageProfileIdentity()) return
         val state = _state.value
         val catalog = IptvLocalCatalog(
             channels = state.channels,
@@ -1422,7 +1850,8 @@ internal object IptvRepository {
             vodCategories = state.vodCategories.filter { it.source != IptvVodSource.VODSTACK },
             programmes = state.programmes,
         )
-        if (profile != loadedProfile || profile != ProfileRepository.activeProfileId) return
+        if (profile != loadedProfile || profile != ProfileRepository.activeProfileId || loadedOwner != storageOwner() ||
+            loadedProfileIdentity != storageProfileIdentity()) return
         try {
             IptvStorage.saveCatalog(profile, catalog)
         } catch (_: Exception) {
@@ -1434,6 +1863,8 @@ internal object IptvRepository {
         playlists = state.playlists,
         epgSources = state.epgSources,
         favorites = state.favorites,
+        pendingFavoriteEdits = state.pendingFavoriteEdits,
+        favoriteReconciledScope = state.favoriteReconciledScope,
         recent = state.recent,
         hiddenGroups = state.hiddenGroups,
         hiddenChannels = state.hiddenChannels,

@@ -5,9 +5,15 @@ import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import com.nuvio.app.core.build.AppFeaturePolicy
 import com.nuvio.app.features.details.MetaDetailsScreen
+import com.nuvio.app.features.details.MetaDetailsRepository
+import com.nuvio.app.features.details.components.DetailDownloadAction
+import com.nuvio.app.features.details.components.LocalDetailDownloadAction
+import com.nuvio.app.features.watchprogress.buildPlaybackVideoId
 import com.nuvio.app.features.details.PersonDetailScreen
 import com.nuvio.app.features.details.TmdbEntityBrowseScreen
 import com.nuvio.app.features.home.MetaPreview
@@ -73,6 +79,7 @@ internal fun DetailsDestination(
     navController: NuvioNavigator,
     onPlay: ContentPlayAction,
     onPlayManually: ContentPlayAction,
+    onDownloadMedia: ContentPlayAction,
     sharedTransitionScope: SharedTransitionScope,
     animatedVisibilityScope: AnimatedVisibilityScope,
 ) {
@@ -81,6 +88,32 @@ internal fun DetailsDestination(
     val directorRole = stringResource(Res.string.person_role_director)
     val writerRole = stringResource(Res.string.person_role_writer)
     val creatorRole = stringResource(Res.string.person_role_creator)
+    val downloadAction = if (AppFeaturePolicy.downloadsEnabled && (route.type == "movie" || route.type == "series")) {
+        DetailDownloadAction(
+            isSeries = route.type == "series",
+            onClick = {
+                if (route.type == "movie") {
+                    val meta = MetaDetailsRepository.peek(route.type, route.id)
+                    onDownloadMedia(
+                        route.type, meta?.id ?: route.id, meta?.id ?: route.id, route.type,
+                        meta?.name ?: route.title.orEmpty(), meta?.logo, meta?.poster,
+                        meta?.background, null, null, null, null, meta?.description, null,
+                    )
+                }
+            },
+            onEpisodeClick = if (route.type == "series") { episode ->
+                val meta = MetaDetailsRepository.peek(route.type, route.id)
+                val videoId = buildPlaybackVideoId(route.id, episode.season, episode.episode, episode.id)
+                onDownloadMedia(
+                    route.type, videoId, route.id, route.type,
+                    meta?.name ?: route.title.orEmpty(), meta?.logo, meta?.poster,
+                    meta?.background, episode.season, episode.episode,
+                    episode.title, episode.thumbnail, episode.overview, null,
+                )
+            } else null,
+        )
+    } else null
+    CompositionLocalProvider(LocalDetailDownloadAction provides downloadAction) {
     MetaDetailsScreen(
         type = route.type,
         id = route.id,
@@ -127,6 +160,7 @@ internal fun DetailsDestination(
         animatedVisibilityScope = animatedVisibilityScope,
         modifier = Modifier.fillMaxSize(),
     )
+    }
 }
 
 @OptIn(ExperimentalSharedTransitionApi::class)

@@ -1,5 +1,6 @@
 name: Build RoosterTV for macOS
 on:
+  workflow_call:
   workflow_dispatch:
   push:
     branches: [release/roostertv-mac-*]
@@ -57,7 +58,7 @@ jobs:
         run: bash scripts/macos/verify-dmg.sh "$MAC_ARCH"
       - uses: actions/upload-artifact@v4
         with:
-          name: RoosterTV-macOS-${{ matrix.arch }}
+          name: RoosterTV-macOS-${{ matrix.arch }}-unsigned-preview
           path: composeApp/build/compose/release-dmgs/RoosterTV-macOS-*.dmg
           compression-level: 0
           if-no-files-found: error

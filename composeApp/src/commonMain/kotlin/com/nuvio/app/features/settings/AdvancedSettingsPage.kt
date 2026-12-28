@@ -262,6 +262,14 @@ internal fun LazyListScope.advancedSettingsContent(
             }
         }
     }
+    item(key = "advanced-iptv-backups") {
+        val iptvState by com.nuvio.app.features.iptv.IptvRepository.uiState.collectAsStateWithLifecycle()
+        SettingsSection(title = "Live TV backups", isTablet = isTablet) {
+            SettingsGroup(isTablet = isTablet) {
+                com.nuvio.app.features.iptv.IptvBackupSettingsContent(iptvState)
+            }
+        }
+    }
 }
 
 @Composable

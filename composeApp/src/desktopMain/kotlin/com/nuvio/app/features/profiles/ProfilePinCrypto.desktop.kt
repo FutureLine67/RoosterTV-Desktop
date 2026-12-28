@@ -7,5 +7,5 @@ internal actual object ProfilePinCrypto {
         MessageDigest
             .getInstance("SHA-256")
             .digest(value.toByteArray(Charsets.UTF_8))
-            .joinToString("") { byte -> "%02x".format(byte) }
+            .joinToString("") { byte -> byte.toUByte().toString(16).padStart(2, '0') }
 }

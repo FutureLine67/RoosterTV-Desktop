@@ -105,6 +105,13 @@ internal object DesktopStorage {
             if (changed) persist()
         }
 
+        /** Persist even an unchanged value so callers can acknowledge a queued user edit. */
+        fun putStringCommitted(key: String, value: String?): Boolean = synchronized(lock) {
+            ensureLoaded()
+            if (value == null) properties.remove(key) else properties.setProperty(key, value)
+            persistAcknowledged()
+        }
+
         fun getBoolean(key: String): Boolean? =
             getString(key)?.toBooleanStrictOrNull()
 
@@ -176,13 +183,16 @@ internal object DesktopStorage {
         }
 
         private fun persist() {
+            persistAcknowledged()
+        }
+
+        private fun persistAcknowledged(): Boolean =
             runCatching {
                 DesktopCache.writeAtomically(file) { pending ->
                     Files.newOutputStream(pending).use { output ->
                         properties.store(output, "Nuvio desktop preferences")
                     }
                 }
-            }.onFailure { error -> log.w(error) { "could not save ${file.fileName}" } }
-        }
+            }.onFailure { error -> log.w(error) { "could not save ${file.fileName}" } }.isSuccess
     }
 }

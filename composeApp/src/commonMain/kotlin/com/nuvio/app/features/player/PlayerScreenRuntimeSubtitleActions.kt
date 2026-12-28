@@ -48,6 +48,7 @@ internal fun PlayerScreenRuntime.fetchAddonSubtitlesForActiveItem() {
  * and never reset cachedAtMs.
  */
 private fun PlayerScreenRuntime.persistComputedVideoHash(enriched: SubtitleRequestExtras) {
+    if (isConnectReceiver) return
     if (!playerSettingsUiState.streamReuseLastLinkEnabled) return
     val vid = activeVideoId ?: return
     val cacheKey = StreamLinkCacheRepository.contentKey(
@@ -64,7 +65,7 @@ internal fun PlayerScreenRuntime.setSubtitleDelay(delayMs: Int) {
     (playerController as? AutoSyncPlayerController)?.cancelForManualSubtitleDelay() // AutoSync hook
     val clamped = delayMs.coerceIn(SUBTITLE_DELAY_MIN_MS, SUBTITLE_DELAY_MAX_MS)
     subtitleDelayMs = clamped
-    PlayerTrackPreferenceStorage.saveSubtitleDelayMs(playbackSession.videoId, clamped)
+    if (!isConnectReceiver) PlayerTrackPreferenceStorage.saveSubtitleDelayMs(playbackSession.videoId, clamped)
     playerController?.setSubtitleDelayMs(clamped)
 }
 

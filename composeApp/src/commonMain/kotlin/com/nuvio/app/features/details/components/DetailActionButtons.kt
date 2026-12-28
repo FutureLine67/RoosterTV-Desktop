@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CheckCircleOutline
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -38,6 +39,7 @@ import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -72,6 +74,14 @@ import nuvio.composeapp.generated.resources.playback_unavailable
 import nuvio.composeapp.generated.resources.random_episode_title
 import nuvio.composeapp.generated.resources.shuffle_stop
 import org.jetbrains.compose.resources.stringResource
+
+class DetailDownloadAction(
+    val isSeries: Boolean,
+    val onClick: () -> Unit,
+    val onEpisodeClick: ((com.nuvio.app.features.details.MetaVideo) -> Unit)? = null,
+)
+
+val LocalDetailDownloadAction = staticCompositionLocalOf<DetailDownloadAction?> { null }
 
 data class DetailSecondaryAction(
     val label: String,
@@ -278,6 +288,7 @@ fun DetailActions(
     onSaveClick: () -> Unit,
     onSaveLongClick: (() -> Unit)?,
 ) {
+    val downloadAction = LocalDetailDownloadAction.current
     val shuffleAction = onShuffleClick?.let { onClick ->
         DetailSecondaryAction(
             label = stringResource(if (shuffleEnabled) Res.string.shuffle_stop else Res.string.random_episode_title),
@@ -291,6 +302,7 @@ fun DetailActions(
         playEnabled = playEnabled,
         pinnedAction = shuffleAction?.takeIf { shuffleEnabled },
         secondaryActions = buildList {
+            if (downloadAction != null && !downloadAction.isSeries) add(DetailSecondaryAction("Download", Icons.Default.Download, onClick = downloadAction.onClick))
             if (!shuffleEnabled) shuffleAction?.let(::add)
             add(
                 DetailSecondaryAction(

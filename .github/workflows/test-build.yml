@@ -1,6 +1,14 @@
 name: RoosterTV Windows MSI
 
 on:
+  workflow_call:
+    inputs:
+      unsigned_test_only:
+        type: boolean
+        default: false
+      sign_release:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       unsigned_test_only:
@@ -16,11 +24,11 @@ jobs:
     uses: ./.github/workflows/windows-package.yml
     with:
       ref: ${{ github.sha }}
-      for_signing: ${{ github.ref == 'refs/heads/main' && !inputs.unsigned_test_only }}
+      for_signing: ${{ (github.ref == 'refs/heads/main' || (startsWith(github.ref, 'refs/heads/release/connect-') && inputs.sign_release)) && !inputs.unsigned_test_only }}
 
   sign:
     needs: package
-    if: github.ref == 'refs/heads/main' && !inputs.unsigned_test_only
+    if: (github.ref == 'refs/heads/main' || (startsWith(github.ref, 'refs/heads/release/connect-') && inputs.sign_release)) && !inputs.unsigned_test_only
     runs-on: windows-2022
     timeout-minutes: 20
     permissions:
@@ -70,6 +78,7 @@ jobs:
       - name: Upload verified installer without ZIP
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          name: RoosterTV-Windows-signed
           path: ${{ runner.temp }}/package/roostertv-windows-alpha.msi
           archive: false
           if-no-files-found: error

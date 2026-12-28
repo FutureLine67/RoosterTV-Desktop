@@ -39,3 +39,7 @@ iosApp/Configuration/DeviceSigning.local.json
 
 # Local MPVKit iOS build environment (sparse APFS image, see MPVKit docs)
 .mpvkit-build.sparseimage
+
+# Generated native AirPlay receiver runtime (prepare with native/receiver/build-windows.ps1).
+composeApp/src/desktopMain/resources/native-receiver/windows-x64.zip
+native/receiver/__pycache__/

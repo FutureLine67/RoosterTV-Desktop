@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CheckCircleOutline
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -394,12 +395,14 @@ fun DesktopDetailHero(
                     onClick = onClick,
                 )
             }
+            val downloadAction = LocalDetailDownloadAction.current
             DetailActionButtons(
                 modifier = Modifier.widthIn(max = 520.dp),
                 playLabel = if (isPrimaryPlayEnabled) playButtonLabel else stringResource(Res.string.playback_unavailable),
                 playEnabled = isPrimaryPlayEnabled,
                 pinnedAction = shuffleAction?.takeIf { shuffleEnabled },
                 secondaryActions = buildList {
+                    if (downloadAction != null && !downloadAction.isSeries) add(DetailSecondaryAction("Download", Icons.Default.Download, onClick = downloadAction.onClick))
                     if (!shuffleEnabled) shuffleAction?.let(::add)
                     bell?.let {
                         add(DetailSecondaryAction(it.label,

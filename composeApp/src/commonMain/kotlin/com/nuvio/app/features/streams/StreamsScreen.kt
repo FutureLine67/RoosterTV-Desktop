@@ -94,6 +94,7 @@ import com.nuvio.app.core.ui.featherArtwork
 import com.nuvio.app.core.ui.rememberArtworkBackdrop
 import com.nuvio.app.core.ui.platformTouchScroll
 import com.nuvio.app.features.downloads.DownloadsRepository
+import com.nuvio.app.features.downloads.DownloadEnqueueResult
 import com.nuvio.app.features.details.MetaScreenSettingsRepository
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -145,6 +146,7 @@ fun StreamsScreen(
     resumePositionMs: Long? = null,
     resumeProgressFraction: Float? = null,
     manualSelection: Boolean = false,
+    downloadMode: Boolean = false,
     startFromBeginning: Boolean = false,
     showLoadingScreen: Boolean = false,
     onStreamSelected: (stream: StreamItem, resumePositionMs: Long?, resumeProgressFraction: Float?) -> Unit = { _, _, _ -> },
@@ -155,8 +157,10 @@ fun StreamsScreen(
         resumeProgressFraction: Float?,
     ) -> Unit = { _, _, _, _ -> },
     onBack: () -> Unit,
+    onDownloadAccepted: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val manualRequest = manualSelection || downloadMode
     val uiState by StreamsRepository.uiState.collectAsStateWithLifecycle()
     val streamDisplaySettings by remember {
         StreamBadgeSettingsRepository.ensureLoaded()
@@ -195,6 +199,44 @@ fun StreamsScreen(
     val noDirectStreamLinkText = stringResource(Res.string.streams_no_direct_link)
     var streamActionsTarget by remember(videoId) { mutableStateOf<StreamActionsTarget?>(null) }
     val downloadScope = rememberCoroutineScope()
+    val downloadSelectedStream: (StreamItem) -> Unit = { stream ->
+        fun enqueueDownload(downloadStream: StreamItem) {
+            val result = DownloadsRepository.enqueueFromStream(
+                contentType = type, videoId = videoId, parentMetaId = parentMetaId,
+                parentMetaType = parentMetaType, title = title, logo = logo,
+                poster = poster, background = background, seasonNumber = seasonNumber,
+                episodeNumber = episodeNumber, episodeTitle = episodeTitle,
+                episodeThumbnail = episodeThumbnail, stream = downloadStream,
+            )
+            NuvioToastController.show(result.toastMessage())
+            if (result == DownloadEnqueueResult.Started || result == DownloadEnqueueResult.Replaced ||
+                result == DownloadEnqueueResult.AlreadySaved) onDownloadAccepted()
+        }
+        if (stream.needsServerPreparation) {
+            downloadScope.launch {
+                val prepared = try {
+                    ServerStreams.prepareDownload(stream)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Throwable) {
+                    NuvioToastController.show(error.serverDownloadMessage())
+                    return@launch
+                }
+                enqueueDownload(prepared)
+            }
+        } else if (DirectDebridPlaybackResolver.shouldResolveToPlayableStream(stream)) {
+            downloadScope.launch {
+                when (val resolved = DirectDebridPlaybackResolver.resolveToPlayableStream(
+                    stream = stream, season = seasonNumber, episode = episodeNumber,
+                )) {
+                    is DirectDebridPlayableResult.Success -> enqueueDownload(resolved.stream)
+                    else -> resolved.toastMessage()?.let { NuvioToastController.show(it) }
+                }
+            }
+        } else {
+            enqueueDownload(stream)
+        }
+    }
     var preferredFilterApplied by remember(videoId) { mutableStateOf(false) }
     val episodeProgress = watchProgressUiState.progressForVideo(
         videoId = videoId,
@@ -202,7 +244,7 @@ fun StreamsScreen(
         seasonNumber = seasonNumber,
         episodeNumber = episodeNumber,
     )
-    val storedProgress = if (startFromBeginning) {
+    val storedProgress = if (startFromBeginning || downloadMode) {
         null
     } else {
         episodeProgress
@@ -213,22 +255,23 @@ fun StreamsScreen(
         initialProgressFraction = resumeProgressFraction,
         startFromBeginning = startFromBeginning,
     )
-    val effectiveResumePositionMs = resumeState.positionMs
-    val effectiveResumeProgressFraction = resumeState.progressFraction
+    val effectiveResumePositionMs = resumeState.positionMs.takeUnless { downloadMode }
+    val effectiveResumeProgressFraction = resumeState.progressFraction.takeUnless { downloadMode }
 
-    LaunchedEffect(type, videoId, seasonNumber, episodeNumber, manualSelection) {
+    LaunchedEffect(type, videoId, seasonNumber, episodeNumber, manualRequest, downloadMode) {
         StreamsRepository.load(
             type = type,
             videoId = videoId,
             parentMetaId = parentMetaId,
             season = seasonNumber,
             episode = episodeNumber,
-            manualSelection = manualSelection,
+            manualSelection = manualRequest,
         )
+        if (downloadMode) StreamsRepository.selectFilter(null)
     }
 
-    LaunchedEffect(uiState.groups, storedProgress?.providerAddonId, preferredFilterApplied) {
-        if (preferredFilterApplied) return@LaunchedEffect
+    LaunchedEffect(uiState.groups, storedProgress?.providerAddonId, preferredFilterApplied, downloadMode) {
+        if (downloadMode || preferredFilterApplied) return@LaunchedEffect
         val preferredAddonId = storedProgress?.providerAddonId ?: return@LaunchedEffect
         if (uiState.groups.any { it.addonId == preferredAddonId }) {
             StreamsRepository.selectFilter(preferredAddonId)
@@ -256,7 +299,7 @@ fun StreamsScreen(
             parentMetaId = parentMetaId,
             season = seasonNumber,
             episode = episodeNumber,
-            manualSelection = manualSelection,
+            manualSelection = manualRequest,
         )
     }
 
@@ -286,8 +329,9 @@ fun StreamsScreen(
                 resumePositionMs = effectiveResumePositionMs,
                 resumeProgressFraction = effectiveResumeProgressFraction,
                 dominantColorEnabled = dominantColorEnabled,
+                downloadMode = downloadMode,
                 onStreamSelected = { stream, positionMs, progressFraction ->
-                    onStreamSelected(stream, positionMs, progressFraction)
+                    if (downloadMode) downloadSelectedStream(stream) else onStreamSelected(stream, positionMs, progressFraction)
                 },
                 onStreamLongPress = { stream ->
                     streamActionsTarget = StreamActionsTarget(stream = stream)
@@ -313,8 +357,9 @@ fun StreamsScreen(
                 appendInstantServiceToDefaultName = debridSettings.canResolvePlayableLinks && !debridSettings.hasCustomStreamFormatting,
                 resumePositionMs = effectiveResumePositionMs,
                 resumeProgressFraction = effectiveResumeProgressFraction,
+                downloadMode = downloadMode,
                 onStreamSelected = { stream, positionMs, progressFraction ->
-                    onStreamSelected(stream, positionMs, progressFraction)
+                    if (downloadMode) downloadSelectedStream(stream) else onStreamSelected(stream, positionMs, progressFraction)
                 },
                 onStreamLongPress = { stream ->
                     streamActionsTarget = StreamActionsTarget(stream = stream)
@@ -396,58 +441,7 @@ fun StreamsScreen(
                     NuvioToastController.show(noDirectStreamLinkText)
                 }
             },
-            onDownload = { stream ->
-                fun enqueueDownload(downloadStream: StreamItem) {
-                    val result = DownloadsRepository.enqueueFromStream(
-                        contentType = type,
-                        videoId = videoId,
-                        parentMetaId = parentMetaId,
-                        parentMetaType = parentMetaType,
-                        title = title,
-                        logo = logo,
-                        poster = poster,
-                        background = background,
-                        seasonNumber = seasonNumber,
-                        episodeNumber = episodeNumber,
-                        episodeTitle = episodeTitle,
-                        episodeThumbnail = episodeThumbnail,
-                        stream = downloadStream,
-                    )
-                    NuvioToastController.show(result.toastMessage())
-                }
-                if (stream.needsServerPreparation) {
-                    downloadScope.launch {
-                        val prepared = try {
-                            ServerStreams.prepareDownload(stream)
-                        } catch (error: CancellationException) {
-                            throw error
-                        } catch (error: Throwable) {
-                            NuvioToastController.show(error.serverDownloadMessage())
-                            return@launch
-                        }
-                        enqueueDownload(prepared)
-                    }
-                } else if (DirectDebridPlaybackResolver.shouldResolveToPlayableStream(stream)) {
-                    downloadScope.launch {
-                        val resolved = DirectDebridPlaybackResolver.resolveToPlayableStream(
-                            stream = stream,
-                            season = seasonNumber,
-                            episode = episodeNumber,
-                        )
-                        when (resolved) {
-                            is DirectDebridPlayableResult.Success -> enqueueDownload(resolved.stream)
-                            else -> {
-                                val message = resolved.toastMessage()
-                                if (message != null) {
-                                    NuvioToastController.show(message)
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    enqueueDownload(stream)
-                }
-            },
+            onDownload = downloadSelectedStream,
             onOpen = { stream, openExternally ->
                 onStreamActionOpen(
                     stream,
@@ -474,6 +468,7 @@ private fun MobileStreamsLayout(
     uiState: StreamsUiState,
     debridEnabled: Boolean,
     appendInstantServiceToDefaultName: Boolean,
+    downloadMode: Boolean,
     resumePositionMs: Long?,
     resumeProgressFraction: Float?,
     onStreamSelected: (stream: StreamItem, resumePositionMs: Long?, resumeProgressFraction: Float?) -> Unit,
@@ -528,6 +523,7 @@ private fun MobileStreamsLayout(
                     uiState = uiState,
                     debridEnabled = debridEnabled,
                     appendInstantServiceToDefaultName = appendInstantServiceToDefaultName,
+                    downloadMode = downloadMode,
                     onStreamSelected = onStreamSelected,
                     onStreamLongPress = onStreamLongPress,
                     onStreamSecondaryClick = onStreamSecondaryClick,
@@ -772,6 +768,7 @@ internal fun StreamList(
     uiState: StreamsUiState,
     debridEnabled: Boolean,
     appendInstantServiceToDefaultName: Boolean,
+    downloadMode: Boolean = false,
     onStreamSelected: (stream: StreamItem, resumePositionMs: Long?, resumeProgressFraction: Float?) -> Unit,
     onStreamLongPress: (StreamItem) -> Unit,
     onStreamSecondaryClick: (StreamItem, Offset) -> Unit,
@@ -792,7 +789,7 @@ internal fun StreamList(
     val findingStreamsText = stringResource(Res.string.streams_finding_streams)
     val checkingMoreAddonsText = stringResource(Res.string.streams_checking_more_addons)
     val formatStreamSize = rememberStreamSizeLabelFormat()
-    val sharedStream = LocalSharedStream.current
+    val sharedStream = LocalSharedStream.current.takeUnless { downloadMode }
     val streamBadgeSettings by remember {
         StreamBadgeSettingsRepository.ensureLoaded()
         StreamBadgeSettingsRepository.uiState
@@ -857,7 +854,7 @@ internal fun StreamList(
                         key = "streams_empty",
                         contentType = STREAM_CONTENT_TYPE_EMPTY,
                     ) {
-                        EmptyStateBlock(reason = uiState.emptyStateReason)
+                        EmptyStateBlock(reason = uiState.emptyStateReason, downloadMode = downloadMode)
                     }
                 }
 
@@ -867,6 +864,7 @@ internal fun StreamList(
                             section = section,
                             showHeader = uiState.selectedFilter == null,
                             debridEnabled = debridEnabled,
+                            downloadMode = downloadMode,
                             appendInstantServiceToDefaultName = appendInstantServiceToDefaultName,
                             showFileSizeBadges = streamBadgeSettings.showFileSizeBadges,
                             showAddonLogo = streamBadgeSettings.showAddonLogo,
@@ -949,6 +947,7 @@ private fun LazyListScope.streamSection(
     section: StreamSectionRenderModel,
     showHeader: Boolean,
     debridEnabled: Boolean,
+    downloadMode: Boolean,
     appendInstantServiceToDefaultName: Boolean,
     showFileSizeBadges: Boolean,
     showAddonLogo: Boolean,
@@ -993,7 +992,7 @@ private fun LazyListScope.streamSection(
             contentType = { STREAM_CONTENT_TYPE_STREAM },
         ) { renderItem ->
             val stream = renderItem.stream
-            val isSelectable = stream.isSelectableForPlayback(debridEnabled)
+            val isSelectable = downloadMode || stream.isSelectableForPlayback(debridEnabled)
             val isUnsupportedTorrentStream =
                 stream.needsLocalDebridResolve &&
                     !AppFeaturePolicy.p2pEnabled &&
@@ -1506,6 +1505,7 @@ private fun LoadingStateBlock(
 private fun EmptyStateBlock(
     reason: StreamsEmptyStateReason?,
     modifier: Modifier = Modifier,
+    downloadMode: Boolean = false,
 ) {
     val title: String
     val message: String
@@ -1523,8 +1523,10 @@ private fun EmptyStateBlock(
         }
 
         StreamsEmptyStateReason.NoStreamsFound, null -> {
-            title = stringResource(Res.string.compose_player_no_streams_found)
-            message = stringResource(Res.string.streams_empty_no_streams_message)
+            title = if (downloadMode) stringResource(Res.string.streams_download_no_sources)
+                else stringResource(Res.string.compose_player_no_streams_found)
+            message = if (downloadMode) stringResource(Res.string.streams_download_no_sources_message)
+                else stringResource(Res.string.streams_empty_no_streams_message)
         }
     }
 

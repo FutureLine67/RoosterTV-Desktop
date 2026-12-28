@@ -50,7 +50,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.core.ui.nuvio
 
-/** The Live TV settings page: sources, playback format, guides, hidden items and backup. */
+/** The Live TV settings page: sources, playback format, guides and hidden items. */
 @Composable
 internal fun IptvSettingsOverlay(state: IptvUiState, onClose: () -> Unit) {
     val tokens = MaterialTheme.nuvio
@@ -128,7 +128,6 @@ internal fun IptvSettingsOverlay(state: IptvUiState, onClose: () -> Unit) {
                     Spacer(Modifier.height(22.dp))
                     HiddenSection(state)
                     Spacer(Modifier.height(22.dp))
-                    BackupSection(state)
                     Spacer(Modifier.height(28.dp))
                 }
             }
@@ -617,9 +616,11 @@ private fun HiddenRow(label: String, onRestore: () -> Unit) {
 }
 
 @Composable
-private fun BackupSection(state: IptvUiState) {
+internal fun IptvBackupSettingsContent(state: IptvUiState) {
     val tokens = MaterialTheme.nuvio
     val clipboard = LocalClipboardManager.current
+    var confirmLegacyImport by remember { mutableStateOf(false) }
+    val legacySetup = IptvStorage.readLegacy()?.takeIf { it.isNotBlank() }
     SettingsHeading("Backup and restore")
     Text(
         text = "Copy the setup to the clipboard, or restore a saved setup from it. The setup includes your sources, favorites and hidden items.",
@@ -643,6 +644,33 @@ private fun BackupSection(state: IptvUiState) {
             },
         ) {
             Text("Restore from clipboard")
+        }
+    }
+    if (legacySetup != null && state.playlists.isEmpty() && state.epgSources.isEmpty()) {
+        Spacer(Modifier.height(10.dp))
+        Text(
+            "An older local Live TV setup was found. Its file does not identify an account or profile.",
+            style = MaterialTheme.typography.labelSmall,
+            color = tokens.colors.textMuted,
+        )
+        OutlinedButton(onClick = { confirmLegacyImport = true }) {
+            Text("Import older local setup")
+        }
+        if (confirmLegacyImport) {
+            AlertDialog(
+                onDismissRequest = { confirmLegacyImport = false },
+                title = { Text("Import older Live TV setup?") },
+                text = { Text("Choose this only if the older sources and favorites belong to the current profile. The original file will be kept for recovery.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        IptvRepository.importSetup(legacySetup)
+                        confirmLegacyImport = false
+                    }) { Text("Import") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmLegacyImport = false }) { Text("Cancel") }
+                },
+            )
         }
     }
 }

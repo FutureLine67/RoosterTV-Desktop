@@ -1026,6 +1026,24 @@ val prepareMacosPlayerRuntime = tasks.register<Sync>("prepareMacosPlayerRuntime"
     into(macosPlayerRuntimeOutput)
 }
 
+// Build once per host and include the self-contained sender runtime in dev and packaged apps.
+// Python is a build prerequisite only; the installed app never requires a system interpreter.
+val nativeCastOutput = rootProject.layout.buildDirectory.dir("native-cast")
+val prepareNativeCastRuntime = tasks.register<Exec>("prepareNativeCastRuntime") {
+    inputs.files(rootProject.fileTree("native/casting") { include("*.py", "requirements*.txt") })
+    inputs.property("host", "${System.getProperty("os.name")}/${System.getProperty("os.arch")}")
+    outputs.file(nativeCastOutput.map { it.file("runtime.zip") })
+    commandLine(
+        providers.gradleProperty("nativeCastPython").orElse(if (isWindowsHost) "python" else "python3").get(),
+        rootProject.file("native/casting/build_runtime.py").absolutePath,
+        "--output", nativeCastOutput.get().asFile.absolutePath,
+    )
+}
+tasks.withType<ProcessResources>().matching { it.name == "desktopProcessResources" }.configureEach {
+    dependsOn(prepareNativeCastRuntime)
+    from(nativeCastOutput.map { it.file("runtime.zip") }) { into("native/casting") }
+}
+
 val prepareMacosPlayerAppResources = tasks.register<Sync>("prepareMacosPlayerAppResources") {
     enabled = isMacHost
     dependsOn(buildMacosPlayerBridge, prepareMacosPlayerRuntime)
@@ -1416,6 +1434,7 @@ kotlin {
                 implementation(libs.ksoup)
                 implementation(libs.sentry.jvm)
                 implementation(libs.jna)
+                implementation("com.google.zxing:core:3.5.3")
                 implementation(libs.dbus.java.core)
                 implementation(libs.dbus.java.transport.native.unixsocket)
                 implementation(files("libs/nuvio-engine-jvm-0.1.9.jar"))

@@ -55,6 +55,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
+import kotlin.uuid.Uuid
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
@@ -389,6 +390,9 @@ object ProfileRepository {
     suspend fun deleteProfile(profileIndex: Int) {
         if (AuthRepository.state.value.isAnonymous) {
             val remaining = _state.value.profiles.filter { it.profileIndex != profileIndex }
+            check(com.nuvio.app.connect.ConnectAnonymousLocalHistory.removeProfile(profileIndex)) {
+                "Unable to remove deleted profile's Connect guest history"
+            }
             ProfilePinCacheStorage.removePayload(profileIndex)
             ServerRepository.removeProfile(profileIndex)
             UsenetRepository.removeProfile(profileIndex)
@@ -511,7 +515,8 @@ object ProfileRepository {
         val authState = AuthRepository.state.value as? AuthState.Authenticated ?: return
         val profiles = payloads.map { p ->
             NuvioProfile(
-                id = "",
+                id = _state.value.profiles.firstOrNull { it.profileIndex == p.profileIndex && it.id.isNotBlank() }?.id
+                    ?: Uuid.random().toString(),
                 userId = authState.userId,
                 profileIndex = p.profileIndex,
                 name = p.name,
@@ -546,7 +551,10 @@ object ProfileRepository {
     }
 
     private fun applyStoredPayload(stored: StoredProfilePayload) {
-        val profiles = stored.profiles.sortedBy { it.profileIndex }
+        val anonymous = AuthRepository.state.value.isAnonymous
+        val profiles = stored.profiles.map { profile ->
+            if (anonymous && profile.id.isBlank()) profile.copy(id = Uuid.random().toString()) else profile
+        }.sortedBy { it.profileIndex }
         activeProfileIndex = stored.activeProfileIndex
         _state.value = ProfileState(
             profiles = profiles,
@@ -557,6 +565,7 @@ object ProfileRepository {
         )
         _state.value.activeProfile?.let { activeProfileIndex = it.profileIndex }
         syncPinCache(profiles)
+        if (anonymous && profiles != stored.profiles) persist()
     }
 
     private fun rememberVerifiedPin(profileIndex: Int, pin: String) {

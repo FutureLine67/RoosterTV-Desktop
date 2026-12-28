@@ -20,6 +20,11 @@ internal fun LocalTvPage(play: (PlayerLaunch) -> Unit) {
     }
     LocalPanel(profile, feeds,
         request = { zip -> loadLocal(profile, zip, SupabaseProvider.client.auth.currentSessionOrNull()?.accessToken) },
+        guideNow = { channel, at ->
+            val (now, next) = state.nowAndNext(channel, at)
+            listOfNotNull(now?.title?.let { "Now $it" }, next?.title?.let { "Next $it" })
+                .joinToString(" · ").takeIf { it.isNotBlank() }
+        },
         play = { ch ->
             if (profile == ProfileRepository.activeProfileId &&
                 IptvRepository.uiState.value.channelsIn(IptvGroup.ALL, null).any { it == ch }) {
