@@ -209,8 +209,8 @@ fun StreamsScreen(
                 episodeThumbnail = episodeThumbnail, stream = downloadStream,
             )
             NuvioToastController.show(result.toastMessage())
-            if (result == DownloadEnqueueResult.Started || result == DownloadEnqueueResult.Replaced ||
-                result == DownloadEnqueueResult.AlreadySaved) onDownloadAccepted()
+            if (result == DownloadEnqueueResult.Started || result == DownloadEnqueueResult.Replaced)
+                onDownloadAccepted()
         }
         if (stream.needsServerPreparation) {
             downloadScope.launch {

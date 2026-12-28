@@ -1456,16 +1456,16 @@ internal object IptvRepository {
         }
         val before = _state.value
         val oldGuideUpdated = guideUpdatedMs
-        val scope = favoriteScope()
+        val favoriteScope = favoriteScope()
         val signedIn = (AuthRepository.state.value as? AuthState.Authenticated)?.isAnonymous == false
-        if (signedIn && scope == null) {
+        if (signedIn && favoriteScope == null) {
             showError("Live TV is changing profiles. Try restoring the setup again.")
             return
         }
         val desired = (restored.favorites.filter(String::isNotBlank).map { it to true } +
             (before.favorites - restored.favorites).filter(String::isNotBlank).map { it to false }).toMap()
-        val pending = if (scope == null) before.pendingFavoriteEdits else {
-            val (owner, profile) = scope
+        val pending = if (favoriteScope == null) before.pendingFavoriteEdits else {
+            val (owner, profile) = favoriteScope
             val retained = before.pendingFavoriteEdits.filterNot { row ->
                 row.ownerId == owner && row.profileId == profile && row.localChannelKey in desired
             }
