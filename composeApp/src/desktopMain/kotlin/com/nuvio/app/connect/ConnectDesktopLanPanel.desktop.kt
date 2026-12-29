@@ -59,6 +59,7 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
     var pairing by remember { mutableStateOf<DesktopPairing?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    val autoplayArmed by DesktopLanAutoplay.armed.collectAsState()
     TextButton(onClick = { show = !show; payload = "" }) { Text("Local pairing preview") }
     if (!show) return
     com.nuvio.app.connect.receiver.DesktopLanReceiverPreview(controller)
@@ -70,6 +71,7 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
         busy = true
         scope.launch {
             try {
+                DesktopLanAutoplay.stop()
                 pairing = withContext(Dispatchers.IO) {
                     val data = Json.parseToJsonElement(qr).jsonObject
                     require(data.getValue("v").jsonPrimitive.int == 1)
@@ -105,26 +107,27 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
         scope.launch {
             try {
                 status = withContext(Dispatchers.IO) {
-                    saved.connect().use { client ->
+                    fun control(client: DesktopLanConnectClient): String {
                         val current = client.exchange("state", buildJsonObject {}).get("current") as? JsonObject
                         if (togglePlayback && current != null) {
                             val paused = when (current.getValue("state").jsonPrimitive.content) {
                                 "playing" -> true
                                 "paused" -> false
-                                else -> return@use "Playback is not ready to pause or resume."
+                                else -> return "Playback is not ready to pause or resume."
                             }
                             val reply = client.exchange("setPaused", buildJsonObject {
                                 put("sessionId", current.getValue("sessionId"))
                                 put("itemId", current.getValue("itemId"))
                                 put("paused", paused)
                             })
-                            return@use if (reply["status"]?.jsonPrimitive?.content == "applied") {
+                            return if (reply["status"]?.jsonPrimitive?.content == "applied") {
                                 if (paused) "Pause sent to the TV." else "Resume sent to the TV."
                             } else "The TV declined the playback command."
                         }
-                        current?.get("state")?.jsonPrimitive?.content?.let { "TV playback is $it." }
+                        return current?.get("state")?.jsonPrimitive?.content?.let { "TV playback is $it." }
                             ?: "TV connected. No local playback is active."
                     }
+                    DesktopLanAutoplay.withClient(saved.id, ::control) ?: saved.connect().use(::control)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -137,15 +140,21 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
     }
     TextButton(enabled = pairing != null && !busy, onClick = { sendToTv(false) }) { Text("Check paired TV") }
     TextButton(enabled = pairing != null && !busy, onClick = { sendToTv(true) }) { Text("Play or pause TV") }
-    TextButton(enabled = pairing != null && !busy, onClick = {
-        val saved = pairing ?: return@TextButton
+    fun sendHandoff(autoplay: Boolean) {
+        val saved = pairing ?: return
         busy = true
         scope.launch {
             try {
+                DesktopLanAutoplay.stop()
+                var armed = false
                 controller.handoffCurrentStreamLocally { playback, source ->
-                    withContext(Dispatchers.IO) { sendDesktopLanHandoff(saved, playback, source) }
+                    armed = withContext(Dispatchers.IO) { sendDesktopLanHandoff(saved, playback, source, autoplay) }
                 }
-                status = "The TV confirmed playback."
+                status = when {
+                    armed -> "The TV confirmed playback and autoplay."
+                    autoplay -> "The TV confirmed playback. Autoplay is unavailable for this handoff."
+                    else -> "The TV confirmed playback."
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -154,11 +163,27 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
                 busy = false
             }
         }
-    }) { Text("Send current stream locally") }
+    }
+    TextButton(enabled = pairing != null && !busy, onClick = { sendHandoff(false) }) {
+        Text("Send current stream locally")
+    }
+    TextButton(enabled = pairing != null && !busy, onClick = { sendHandoff(true) }) {
+        Text("Send episode with autoplay")
+    }
+    if (autoplayArmed) {
+        TextButton(enabled = !busy, onClick = { scope.launch { DesktopLanAutoplay.stop() } }) {
+            Text("Cancel TV autoplay")
+        }
+    }
     status?.let { Text(it) }
 }
 
-private suspend fun sendDesktopLanHandoff(saved: DesktopPairing, playback: ConnectLocalPlayback, source: ConnectMediaSource) {
+private suspend fun sendDesktopLanHandoff(
+    saved: DesktopPairing,
+    playback: ConnectLocalPlayback,
+    source: ConnectMediaSource,
+    autoplay: Boolean
+): Boolean {
     require(source.headers.isEmpty())
     val content = requireNotNull(playback.content)
     val type = when (content.kind) {
@@ -167,7 +192,8 @@ private suspend fun sendDesktopLanHandoff(saved: DesktopPairing, playback: Conne
         "live" -> "live"
         else -> error("Unsupported local handoff content")
     }
-    saved.connect().use { client ->
+    val client = saved.connect()
+    try {
         val opened = client.exchange("openItem", buildJsonObject {
             put("title", playback.title ?: "RoosterTV")
             put("contentType", type)
@@ -186,9 +212,24 @@ private suspend fun sendDesktopLanHandoff(saved: DesktopPairing, playback: Conne
             val current = client.exchange("state", buildJsonObject {})["current"] as? JsonObject ?: return@repeat
             if (current["sessionId"]?.jsonPrimitive?.content == session && current["itemId"]?.jsonPrimitive?.content == item) {
                 check(current["state"]?.jsonPrimitive?.content != "error")
-                if (current["firstFrame"]?.jsonPrimitive?.booleanOrNull == true) return
+                if (current["firstFrame"]?.jsonPrimitive?.booleanOrNull == true) {
+                    if (!autoplay || type != "series") return false
+                    val armed = try {
+                        client.exchange("armNext", buildJsonObject {
+                            put("sessionId", session)
+                            put("itemId", item)
+                        })["status"]?.jsonPrimitive?.content == "applied"
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        false
+                    }
+                    return armed && DesktopLanAutoplay.keep(client, saved.id, session)
+                }
             }
         }
         error("The TV did not confirm playback")
+    } finally {
+        if (!DesktopLanAutoplay.owns(client)) runCatching { client.close() }
     }
 }

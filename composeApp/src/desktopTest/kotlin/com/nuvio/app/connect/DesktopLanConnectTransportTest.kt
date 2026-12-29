@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -20,6 +21,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -41,6 +43,52 @@ class DesktopLanConnectTransportTest {
         checkNotNull(DesktopLanReplacementApproval.request.value).answer.complete(true)
         assertTrue(approved.await())
         assertNull(DesktopLanReplacementApproval.request.value)
+    }
+
+    @Test
+    fun autoplayConnectionSurvivesEpisodeChangesAndEndsWhenTvSwitchesSessions() = runBlocking {
+        val address = desktopLanAddresses().firstOrNull() ?: return@runBlocking
+        val identity = DesktopLanConnectIdentity.value
+        val pairing = DesktopLanConnectPairing()
+        val port = CompletableDeferred<Int>()
+        val requested = CompletableDeferred<Unit>()
+        val session = AtomicReference("first-session")
+        val receiver = launch {
+            listenForDesktopLanConnect(address, identity.tls, { port.complete(it) }, pairing::authenticate, pairing::isAuthorized,
+                { _, _ ->
+                    val current = session.get()
+                    requested.complete(Unit)
+                    buildJsonObject {
+                        put("current", buildJsonObject {
+                            put("sessionId", current)
+                            put("itemId", "second-episode")
+                            put("state", "playing")
+                        })
+                    }
+                }, {}, port = 0)
+        }
+        try {
+            val endpointPort = withTimeout(5_000) { port.await() }
+            val secret = Json.parseToJsonElement(pairing.issue(address, identity.publicKeyPin))
+                .jsonObject.getValue("secret").jsonPrimitive.content
+            val client = withContext(Dispatchers.IO) {
+                DesktopLanConnectClient.connect(address, endpointPort, identity.publicKeyPin).also {
+                    it.exchange("pair", buildJsonObject { put("secret", secret) })
+                }
+            }
+            try {
+                assertTrue(DesktopLanAutoplay.keep(client, "fixture-controller", session.get()))
+                withTimeout(7_000) { requested.await() }
+                assertTrue(DesktopLanAutoplay.armed.value)
+                session.set("replacement")
+                withTimeout(7_000) { DesktopLanAutoplay.armed.first { !it } }
+            } finally {
+                DesktopLanAutoplay.stop()
+                runCatching { client.close() }
+            }
+        } finally {
+            receiver.cancelAndJoin()
+        }
     }
 
     @Test
