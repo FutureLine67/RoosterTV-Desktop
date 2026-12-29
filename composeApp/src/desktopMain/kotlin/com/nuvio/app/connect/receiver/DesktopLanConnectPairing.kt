@@ -19,14 +19,14 @@ internal class DesktopLanConnectPairing {
     private var issuedAt = 0L
 
     @Synchronized
-    fun issue(address: InetAddress, pin: String): String {
+    fun issue(address: InetAddress, pin: String, port: Int = 47652): String {
         val secret = token()
         challenge = digest(secret)
         issuedAt = System.nanoTime()
         return buildJsonObject {
             put("v", 1)
             put("host", address.hostAddress)
-            put("port", 47652)
+            put("port", port)
             put("pin", pin)
             put("secret", secret)
         }.toString()

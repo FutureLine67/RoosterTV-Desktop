@@ -50,6 +50,7 @@ internal fun DesktopLanReceiverPreview() {
         if (bitmap != null) Image(bitmap, "Local Connect pairing QR", Modifier.size(160.dp))
     }
     DesktopLanPreviewRuntime.error?.let { Text(it) }
+    DesktopRokuLanControllerPanel(addresses)
 }
 
 private object DesktopLanPreviewRuntime {
