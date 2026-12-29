@@ -3,7 +3,7 @@ on:
   workflow_call:
   workflow_dispatch:
   push:
-    branches: [release/roostertv-mac-*]
+    branches: [release/roostertv-mac-*, codex/desktop-lan-connect]
 
 permissions:
   contents: read
@@ -44,13 +44,14 @@ jobs:
             21
       - name: Build the RoosterTV app and disk image
         env:
+          CONNECT_LAN_ONLY: ${{ github.ref_name == 'codex/desktop-lan-connect' }}
           BACKEND_KEY: ${{ vars.NUVIO_BACKEND_KEY }}
         run: |
           set -euo pipefail
           test -n "$BACKEND_KEY"
           printf 'NUVIO_SUPABASE_URL=https://api.roostertv.app\nNUVIO_SUPABASE_ANON_KEY=%s\n' "$BACKEND_KEY" > local.properties
           sed -i '' '/org.gradle.toolchains.foojay-resolver-convention/d' settings.gradle.kts
-          ./gradlew :composeApp:packageReleaseDmg "-Pnuvio.macos.arch=$MAC_ARCH" \
+          ./gradlew "-Proostertv.connect.lanOnly=$CONNECT_LAN_ONLY" :composeApp:packageReleaseDmg "-Pnuvio.macos.arch=$MAC_ARCH" \
             -Pcompose.desktop.packaging.checkJdkVendor=false --no-configuration-cache \
             --no-daemon --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx7g -Dfile.encoding=UTF-8' \
             -Pkotlin.compiler.execution.strategy=in-process
