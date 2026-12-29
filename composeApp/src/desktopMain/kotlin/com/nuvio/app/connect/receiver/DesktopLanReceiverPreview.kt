@@ -134,7 +134,7 @@ private object DesktopLanPreviewRuntime {
     }
 }
 
-private fun openDesktopLanItem(body: kotlinx.serialization.json.JsonObject): kotlinx.serialization.json.JsonObject {
+private suspend fun openDesktopLanItem(body: kotlinx.serialization.json.JsonObject): kotlinx.serialization.json.JsonObject {
     val url = body["streamUrl"]?.jsonPrimitive?.contentOrNull.orEmpty()
     val uri = runCatching { java.net.URI(url) }.getOrNull()
     val type = body["contentType"]?.jsonPrimitive?.contentOrNull
@@ -149,6 +149,17 @@ private fun openDesktopLanItem(body: kotlinx.serialization.json.JsonObject): kot
         position < 0 || (type == "live" && position != 0L) ||
         (type == "series" && (video.isNullOrBlank() || season == null || season < 0 || episode == null || episode < 1))
     ) return buildJsonObject { put("status", "unsupported_media") }
+
+    val playing = ConnectPlaybackBridge.snapshot().content
+    val controls = ConnectReceiverPlaybackBridge.localLanControls
+    if (playing != null && (!DesktopLanReplacementApproval.ask(title) ||
+            ConnectPlaybackBridge.snapshot().content != playing ||
+            ConnectReceiverPlaybackBridge.localLanControls !== controls)
+    ) return buildJsonObject { put("status", "receiver_busy") }
+    val receiver = ConnectReceiverRuntime.state.value
+    if (receiver.guestGate || receiver.activeSession != null) {
+        return buildJsonObject { put("status", "receiver_busy") }
+    }
 
     val session = ConnectReceiverPolicy.newRequestId("lan")
     val item = ConnectReceiverPolicy.newRequestId("item")

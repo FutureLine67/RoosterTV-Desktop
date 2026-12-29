@@ -2,9 +2,12 @@ package com.nuvio.app.connect
 
 import com.nuvio.app.connect.receiver.DesktopLanConnectIdentity
 import com.nuvio.app.connect.receiver.DesktopLanConnectPairing
+import com.nuvio.app.connect.receiver.DesktopLanReplacementApproval
 import com.nuvio.app.connect.receiver.listenForDesktopLanConnect
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -20,8 +23,26 @@ import java.net.NetworkInterface
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class DesktopLanConnectTransportTest {
+    @Test
+    fun replacementRequiresAnExplicitLocalDecision() = runBlocking {
+        val denied = async(start = CoroutineStart.UNDISPATCHED) { DesktopLanReplacementApproval.ask("First title") }
+        assertFalse(denied.isCompleted)
+        assertFalse(DesktopLanReplacementApproval.ask("Second title"))
+        checkNotNull(DesktopLanReplacementApproval.request.value).answer.complete(false)
+        assertFalse(denied.await())
+        assertNull(DesktopLanReplacementApproval.request.value)
+
+        val approved = async(start = CoroutineStart.UNDISPATCHED) { DesktopLanReplacementApproval.ask("Another title") }
+        checkNotNull(DesktopLanReplacementApproval.request.value).answer.complete(true)
+        assertTrue(approved.await())
+        assertNull(DesktopLanReplacementApproval.request.value)
+    }
+
     @Test
     fun pairsOnceAndAuthenticatesOnlyWithThePinnedReceiver() = runBlocking {
         val address = NetworkInterface.getNetworkInterfaces().toList()

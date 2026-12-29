@@ -1,5 +1,6 @@
 package com.nuvio.app
 
+import com.nuvio.app.connect.receiver.DesktopLanReplacementDialog
 import com.nuvio.app.features.autosync.AutoSyncPreferencesDesktop
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -324,6 +325,7 @@ fun main(args: Array<String>) {
                             LocalAppIconPreview provides ::windowsIconPreview,
                         ) {
                             MiddleClickAutoscroll { App() }
+                            NuvioTheme { DesktopLanReplacementDialog() }
                         }
                     }
                 }
