@@ -28,7 +28,7 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 
 @Composable
-internal fun DesktopLanReceiverPreview() {
+internal fun DesktopLanReceiverPreview(controller: com.nuvio.app.connect.ConnectController) {
     var addresses by remember { mutableStateOf(emptyList<Inet4Address>()) }
     LaunchedEffect(Unit) {
         addresses = withContext(Dispatchers.IO) {
@@ -50,7 +50,7 @@ internal fun DesktopLanReceiverPreview() {
         if (bitmap != null) Image(bitmap, "Local Connect pairing QR", Modifier.size(160.dp))
     }
     DesktopLanPreviewRuntime.error?.let { Text(it) }
-    DesktopRokuLanControllerPanel(addresses)
+    DesktopRokuLanControllerPanel(addresses, controller)
 }
 
 private object DesktopLanPreviewRuntime {

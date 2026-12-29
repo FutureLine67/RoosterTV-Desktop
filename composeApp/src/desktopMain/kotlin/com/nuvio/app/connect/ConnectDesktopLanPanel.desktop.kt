@@ -30,7 +30,7 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
     var busy by remember { mutableStateOf(false) }
     TextButton(onClick = { show = !show; payload = "" }) { Text("Local pairing preview") }
     if (!show) return
-    com.nuvio.app.connect.receiver.DesktopLanReceiverPreview()
+    com.nuvio.app.connect.receiver.DesktopLanReceiverPreview(controller)
     OutlinedTextField(payload, { if (it.length <= 1024) payload = it },
         label = { Text("TV pairing QR contents") }, visualTransformation = PasswordVisualTransformation())
     TextButton(enabled = payload.isNotBlank() && !busy, onClick = {

@@ -4,6 +4,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
+import com.nuvio.app.connect.ConnectController
+import com.nuvio.app.connect.ConnectLocalPlayback
+import com.nuvio.app.connect.ConnectMediaSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -11,13 +14,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.net.Inet4Address
 
 @Composable
-internal fun DesktopRokuLanControllerPanel(addresses: List<Inet4Address>) {
+internal fun DesktopRokuLanControllerPanel(addresses: List<Inet4Address>, controller: ConnectController) {
     val scope = rememberCoroutineScope()
     var address by remember { mutableStateOf<Inet4Address?>(null) }
     var endpoint by remember { mutableStateOf<DesktopRokuLanEndpoint?>(null) }
@@ -96,8 +100,64 @@ internal fun DesktopRokuLanControllerPanel(addresses: List<Inet4Address>) {
     if (endpoint != null) {
         TextButton(enabled = !busy, onClick = { control(false) }) { Text("Check Roku playback") }
         TextButton(enabled = !busy, onClick = { control(true) }) { Text("Play or pause Roku") }
+        TextButton(enabled = !busy, onClick = {
+            val server = endpoint ?: return@TextButton
+            busy = true
+            scope.launch {
+                try {
+                    controller.handoffCurrentStreamLocally { playback, source ->
+                        handoffToRoku(server, playback, source)
+                    }
+                    status = "Roku confirmed playback."
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    status = "Roku could not confirm the handoff."
+                } finally {
+                    busy = false
+                }
+            }
+        }) { Text("Send current stream to Roku") }
     }
     status?.let { Text(it) }
+}
+
+private suspend fun handoffToRoku(server: DesktopRokuLanEndpoint, playback: ConnectLocalPlayback, source: ConnectMediaSource) {
+    require(source.headers.isEmpty())
+    val content = requireNotNull(playback.content)
+    val type = when (content.kind) {
+        "movie" -> "movie"
+        "episode" -> "series"
+        "live" -> "live"
+        else -> error("Unsupported Roku handoff item")
+    }
+    val reply = requestRokuLanAction(server, buildJsonObject {
+        put("type", "openItem")
+        put("body", buildJsonObject {
+            put("contentType", type)
+            put("contentId", requireNotNull(if (type == "live") content.stationId else content.catalogId))
+            put("streamUrl", source.url)
+            put("title", playback.title ?: "RoosterTV")
+            put("positionMs", if (type == "live") 0 else playback.positionMs.coerceAtLeast(0))
+            content.videoId?.let { put("videoId", it) }
+            content.season?.let { put("season", it) }
+            content.episode?.let { put("episode", it) }
+        })
+    })
+    check(reply["status"]?.jsonPrimitive?.content == "opening")
+    val session = reply.getValue("sessionId").jsonPrimitive.content
+    val item = reply.getValue("itemId").jsonPrimitive.content
+    repeat(10) {
+        delay(250)
+        val current = requestRokuLanAction(server, buildJsonObject { put("type", "state") })["current"] as? JsonObject
+        if (current?.get("sessionId")?.jsonPrimitive?.content == session &&
+            current["itemId"]?.jsonPrimitive?.content == item
+        ) {
+            check(current["state"]?.jsonPrimitive?.content != "error")
+            if (current["firstFrame"]?.jsonPrimitive?.booleanOrNull == true) return
+        }
+    }
+    error("Roku did not confirm playback")
 }
 
 private suspend fun requestRokuLanAction(server: DesktopRokuLanEndpoint, command: JsonObject): JsonObject {
