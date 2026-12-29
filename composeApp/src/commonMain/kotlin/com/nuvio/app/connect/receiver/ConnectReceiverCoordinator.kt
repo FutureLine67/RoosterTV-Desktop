@@ -1,5 +1,7 @@
 package com.nuvio.app.connect.receiver
 
+import com.nuvio.app.connect.ConnectConfig
+
 import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.network.SupabaseProvider
@@ -74,6 +76,7 @@ class ConnectReceiverCoordinator(
     // ---- Lifecycle -------------------------------------------------------
 
     fun setForeground(active: Boolean) {
+        if (ConnectConfig.LAN_ONLY) return
         if (foreground == active) return
         foreground = active
         if (active) {

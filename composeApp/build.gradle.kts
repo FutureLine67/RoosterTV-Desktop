@@ -71,6 +71,9 @@ abstract class GenerateRuntimeConfigsTask : DefaultTask() {
     @get:Input
     abstract val tmdbApiKey: Property<String>
 
+    @get:Input
+    abstract val connectLanOnly: Property<Boolean>
+
     @TaskAction
     fun generate() {
         val props = Properties()
@@ -226,6 +229,19 @@ abstract class GenerateRuntimeConfigsTask : DefaultTask() {
                 |    const val VERSION_CODE = ${appVersionCode.get()}
                 |    const val DESKTOP_VERSION_NAME = "${desktopAppVersionName.get()}"
                 |    const val DESKTOP_VERSION_CODE = ${desktopAppVersionCode.get()}
+                |}
+                """.trimMargin()
+            )
+        }
+
+        outDir.resolve("com/nuvio/app/connect").apply {
+            mkdirs()
+            resolve("ConnectConfig.kt").writeText(
+                """
+                |package com.nuvio.app.connect
+                |
+                |object ConnectConfig {
+                |    const val LAN_ONLY = ${connectLanOnly.get()}
                 |}
                 """.trimMargin()
             )
@@ -573,6 +589,7 @@ val generateRuntimeConfigs = tasks.register<GenerateRuntimeConfigsTask>("generat
     sentryDsn.set(runtimeConfigValue("SENTRY_DSN"))
     sentryDesktopDsn.set(runtimeConfigValue("SENTRY_DESKTOP_DSN"))
     tmdbApiKey.set(runtimeConfigValue("TMDB_API_KEY"))
+    connectLanOnly.set(providers.gradleProperty("roostertv.connect.lanOnly").map { it.toBooleanStrict() }.orElse(false))
     sentryEnvironment.set(
         when {
             requestedGradleTasks.any { "benchmark" in it } -> "benchmark"

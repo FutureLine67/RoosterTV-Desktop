@@ -258,6 +258,10 @@ fun ConnectOverlayHost(modifier: Modifier = Modifier, showButton: Boolean = true
                         }) { Text("Close") }
                     }
                     ConnectDesktopLanPanel(controller)
+                    if (ConnectConfig.LAN_ONLY) {
+                        com.nuvio.app.connect.receiver.NativeReceiverPanel()
+                        return@Column
+                    }
                     if (ui.busy) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             CircularProgressIndicator(modifier = Modifier.width(20.dp).height(20.dp))

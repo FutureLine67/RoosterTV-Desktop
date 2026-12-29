@@ -1,5 +1,7 @@
 package com.nuvio.app.connect.receiver
 
+import com.nuvio.app.connect.ConnectConfig
+
 import com.nuvio.app.core.network.createApiHttpClient
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -45,6 +47,7 @@ class ConnectReceiverApi(
     }
 
     suspend fun post(path: String, bearer: String?, body: JsonObject): ConnectReceiverApiResult {
+        requireBackendEnabled()
         val response = try {
             client.request("$baseUrl/${path.trimStart('/')}") {
                 method = HttpMethod.Post
@@ -65,6 +68,7 @@ class ConnectReceiverApi(
     }
 
     suspend fun get(path: String, bearer: String?): ConnectReceiverApiResult {
+        requireBackendEnabled()
         val response = try {
             client.request("$baseUrl/${path.trimStart('/')}") {
                 method = HttpMethod.Get
@@ -80,6 +84,16 @@ class ConnectReceiverApi(
             )
         }
         return parse(path, response.status.value, response.bodyAsText())
+    }
+
+    private fun requireBackendEnabled() {
+        if (ConnectConfig.LAN_ONLY) {
+            throw ConnectApiException(
+                code = "LAN_ONLY",
+                message = "Rooster TV Connect uses the local network.",
+                retryable = false,
+            )
+        }
     }
 
     private fun parse(path: String, httpStatus: Int, text: String): ConnectReceiverApiResult {

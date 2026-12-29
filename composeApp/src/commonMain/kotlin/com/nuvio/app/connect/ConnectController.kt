@@ -123,7 +123,7 @@ class ConnectController(
                 localPlayback = localPlayback(),
             )
         }
-        if (_ui.value.mode == ConnectMode.Account) refreshDirectory()
+        if (!ConnectConfig.LAN_ONLY && _ui.value.mode == ConnectMode.Account) refreshDirectory()
     }
 
     fun closeSheet() {
@@ -1342,6 +1342,7 @@ class ConnectController(
 
     /** Starts a single bounded state/lease observer for the visible Connect sheet. */
     fun startObserving() {
+        if (ConnectConfig.LAN_ONLY) return
         if (observeJob?.isActive == true) return
         observeJob = scope.launch {
             while (true) {
