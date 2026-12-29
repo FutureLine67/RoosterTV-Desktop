@@ -526,6 +526,19 @@ class ConnectController(
     }
 
     /** Sends the stream currently selected or playing on the phone to the selected TV. */
+    internal suspend fun handoffCurrentStreamLocally(
+        send: suspend (ConnectLocalPlayback, ConnectMediaSource) -> Unit
+    ) {
+        val playback = localPlayback()
+        requireNotNull(playback.content)
+        val source = requireNotNull(mediaSource())
+        send(playback, source)
+        if (localPlayback().content == playback.content && mediaSource() == source) {
+            onCutover()
+            onCutoverCommitted()
+        }
+    }
+
     suspend fun sendCurrentStream(
         intent: ConnectTransferIntent? = null,
         fullHandoff: Boolean = false,

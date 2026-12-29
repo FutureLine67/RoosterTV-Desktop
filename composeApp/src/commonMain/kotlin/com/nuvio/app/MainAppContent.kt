@@ -278,14 +278,17 @@ internal fun MainAppContent(
         // Rooster TV Connect receiver: bridges remote commands to the Compose navigator/player.
         DisposableEffect(navController) {
             val bridge = com.nuvio.app.connect.receiver.ConnectReceiverPlaybackBridge
-            bridge.openHandler = { spec ->
+            bridge.openHandler = open@ { spec ->
+                if (spec.useLocalControl && navController.currentRoute is PlayerRoute) {
+                    return@open false
+                }
                 coroutineScope.launch {
                     val launch = PlayerLaunch(
                         profileId = spec.profileId ?: ProfileRepository.activeProfileId,
                         title = spec.title,
                         sourceUrl = spec.streamUrl,
                         sourceHeaders = spec.headers,
-                        streamType = null,
+                        streamType = if (spec.useLocalControl && spec.contentType == "live") "live" else null,
                         logo = null,
                         poster = null,
                         background = null,
@@ -309,7 +312,11 @@ internal fun MainAppContent(
                         initialProgressFraction = null,
                     )
                     val launchId = PlayerLaunchStore.put(launch)
-                    com.nuvio.app.features.player.ConnectReceiverLaunchRegistry.add(launchId)
+                    if (spec.useLocalControl) {
+                        bridge.localLanLaunch = launchId to (spec.sessionId to spec.itemId)
+                    } else {
+                        com.nuvio.app.features.player.ConnectReceiverLaunchRegistry.add(launchId)
+                    }
                     navController.navigate(PlayerRoute(launchId = launchId, title = launch.title))
                 }
                 true

@@ -5,6 +5,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.remember
+import com.nuvio.app.connect.receiver.ConnectReceiverPolicy
 import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.connect.receiver.ConnectPlayerControls
@@ -70,6 +72,23 @@ internal fun PlayerScreenRuntime.BindConnectPlayerHost() {
             if (gate.pauseForNativeCast === nativePause) gate.pauseForNativeCast = null
             if (gate.releaseForCutover === release) gate.releaseForCutover = null
             if (gate.restoreAfterFailedCutover === restore) gate.restoreAfterFailedCutover = null
+        }
+    }
+
+    val lanIds = ConnectReceiverPlaybackBridge.localLanLaunch?.takeIf { it.first == args.launchId }?.second
+    val localSessionId = remember(this, lanIds) { lanIds?.first ?: ConnectReceiverPolicy.newRequestId("local") }
+    val localItemId = remember(this, activeVideoId, activeSeasonNumber, activeEpisodeNumber) {
+        lanIds?.second ?: ConnectReceiverPolicy.newRequestId("item")
+    }
+    if (!isConnectReceiver && !receiverState.guestGate && receiverState.activeSession == null) {
+        DisposableEffect(this, localSessionId, localItemId) {
+            val controls = DesktopConnectPlayerControls({ latestRuntime }, localSessionId, localItemId)
+            ConnectReceiverPlaybackBridge.localLanControls = controls
+            onDispose {
+                if (ConnectReceiverPlaybackBridge.localLanControls === controls) {
+                    ConnectReceiverPlaybackBridge.localLanControls = null
+                }
+            }
         }
     }
 
@@ -217,6 +236,12 @@ private class DesktopConnectPlayerControls(
     override val sessionId: String,
     override val itemId: String,
 ) : ConnectPlayerControls {
+    override fun localLanPlaybackStarted(): Boolean {
+        val snapshot = runtimeProvider().playbackSnapshot
+        return snapshot.isPlaying && !snapshot.isLoading && !snapshot.isOpening &&
+            (snapshot.positionMs > 0L || snapshot.videoWidth > 0)
+    }
+
     override fun setPaused(paused: Boolean): Boolean {
         val runtime = runtimeProvider()
         val controller = runtime.playerController ?: return false

@@ -1423,6 +1423,7 @@ kotlin {
             resources.srcDir(desktopSentryResourceDir)
             dependencies {
                 implementation(compose.desktop.currentOs)
+                implementation("org.bouncycastle:bcpkix-jdk18on:1.79")
                 if (!isWindowsHost) {
                     implementation(project(":composeMediaPlayer"))
                 }

@@ -562,6 +562,9 @@ internal fun PlayerScreenRuntime.switchToDownloadedEpisode(
 }
 
 internal fun PlayerScreenRuntime.playNextEpisode(automatic: Boolean = false) {
+    if (automatic && args.launchId != null &&
+        com.nuvio.app.connect.receiver.ConnectReceiverPlaybackBridge.localLanLaunch?.first == args.launchId
+    ) return
     if (com.nuvio.app.connect.receiver.ConnectReceiverRuntime.state.value.activeSession != null) {
         // A received item's successor must use its scoped grant, never this desktop's catalog.
         if (!automatic) scope.launch {
