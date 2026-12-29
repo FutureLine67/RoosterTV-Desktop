@@ -10,15 +10,46 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
+import java.io.IOException
 import java.net.InetAddress
+import java.net.InetSocketAddress
 
 private class DesktopPairing(
-    val address: InetAddress,
-    val port: Int,
+    address: InetAddress,
+    port: Int,
     val pin: String,
     val id: String,
     val token: String
-)
+) {
+    private var endpoint = InetSocketAddress(address, port)
+
+    fun connect(): DesktopLanConnectClient {
+        fun authenticate(candidate: InetSocketAddress): DesktopLanConnectClient? {
+            val client = try {
+                DesktopLanConnectClient.connect(candidate.address, candidate.port, pin)
+            } catch (_: IOException) {
+                return null
+            }
+            return try {
+                val auth = client.exchange("authenticate", buildJsonObject {
+                    put("controllerId", id)
+                    put("token", token)
+                })
+                require(auth.getValue("controllerId").jsonPrimitive.content == id)
+                endpoint = candidate
+                client
+            } catch (_: Exception) {
+                client.close()
+                null
+            }
+        }
+        authenticate(endpoint)?.let { return it }
+        for (candidate in discoverDesktopLanReceivers()) {
+            if (candidate != endpoint) authenticate(candidate)?.let { return it }
+        }
+        throw IOException("Paired TV is unavailable on this network.")
+    }
+}
 
 @Composable
 internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
@@ -74,12 +105,7 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
         scope.launch {
             try {
                 status = withContext(Dispatchers.IO) {
-                    DesktopLanConnectClient.connect(saved.address, saved.port, saved.pin).use { client ->
-                        val auth = client.exchange("authenticate", buildJsonObject {
-                            put("controllerId", saved.id)
-                            put("token", saved.token)
-                        })
-                        require(auth.getValue("controllerId").jsonPrimitive.content == saved.id)
+                    saved.connect().use { client ->
                         val current = client.exchange("state", buildJsonObject {}).get("current") as? JsonObject
                         if (togglePlayback && current != null) {
                             val paused = when (current.getValue("state").jsonPrimitive.content) {
@@ -141,12 +167,7 @@ private suspend fun sendDesktopLanHandoff(saved: DesktopPairing, playback: Conne
         "live" -> "live"
         else -> error("Unsupported local handoff content")
     }
-    DesktopLanConnectClient.connect(saved.address, saved.port, saved.pin).use { client ->
-        val auth = client.exchange("authenticate", buildJsonObject {
-            put("controllerId", saved.id)
-            put("token", saved.token)
-        })
-        require(auth.getValue("controllerId").jsonPrimitive.content == saved.id)
+    saved.connect().use { client ->
         val opened = client.exchange("openItem", buildJsonObject {
             put("title", playback.title ?: "RoosterTV")
             put("contentType", type)

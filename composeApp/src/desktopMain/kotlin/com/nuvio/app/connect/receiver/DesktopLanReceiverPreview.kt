@@ -8,6 +8,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.connect.ConnectPlaybackBridge
+import com.nuvio.app.connect.advertiseDesktopLanReceiver
+import com.nuvio.app.connect.desktopLanAddresses
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
@@ -25,18 +27,12 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.contentOrNull
 import java.net.Inet4Address
-import java.net.NetworkInterface
 
 @Composable
 internal fun DesktopLanReceiverPreview(controller: com.nuvio.app.connect.ConnectController) {
     var addresses by remember { mutableStateOf(emptyList<Inet4Address>()) }
     LaunchedEffect(Unit) {
-        addresses = withContext(Dispatchers.IO) {
-            NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
-                .filter { it.isUp && !it.isLoopback && !it.isVirtual }
-                .flatMap { it.inetAddresses.toList() }
-                .filterIsInstance<Inet4Address>().filter { it.isSiteLocalAddress }.distinct()
-        }
+        addresses = withContext(Dispatchers.IO) { desktopLanAddresses() }
     }
     if (!DesktopLanPreviewRuntime.running) {
         addresses.forEach { address ->
@@ -74,13 +70,23 @@ private object DesktopLanPreviewRuntime {
 
     private suspend fun receive(address: Inet4Address) = kotlinx.coroutines.coroutineScope {
         val pairing = DesktopLanConnectPairing()
+        var announcement: Job? = null
         val expiry = launch {
             delay(120_000)
             payload = null
         }
         try {
             val identity = withContext(Dispatchers.IO) { DesktopLanConnectIdentity.value }
-            listenForDesktopLanConnect(address, identity.tls, {
+            listenForDesktopLanConnect(address, identity.tls, { port ->
+                announcement = launch(Dispatchers.IO) {
+                    try {
+                        advertiseDesktopLanReceiver(address, port)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: java.io.IOException) {
+                        // Manual QR pairing remains available with multicast unavailable.
+                    }
+                }
                 withContext(Dispatchers.Main.immediate) {
                     payload = pairing.issue(address, identity.publicKeyPin)
                 }
@@ -119,6 +125,7 @@ private object DesktopLanPreviewRuntime {
         } catch (_: Exception) {
             error = "The local Desktop receiver could not start."
         } finally {
+            announcement?.cancel()
             expiry.cancel()
             pairing.revokeAll()
             payload = null

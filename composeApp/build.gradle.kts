@@ -1441,6 +1441,7 @@ kotlin {
             dependencies {
                 implementation(compose.desktop.currentOs)
                 implementation("org.bouncycastle:bcpkix-jdk18on:1.79")
+                implementation("org.jmdns:jmdns:3.6.5")
                 if (!isWindowsHost) {
                     implementation(project(":composeMediaPlayer"))
                 }
