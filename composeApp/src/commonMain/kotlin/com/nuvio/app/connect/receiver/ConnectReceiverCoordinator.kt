@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -68,6 +69,45 @@ class ConnectReceiverCoordinator(
     private var loopJob: Job? = null
     private val capabilities = ConnectCapabilities()
     private val heartbeatMutex = Mutex()
+    private val localPlaybackMutex = Mutex()
+    private var lastLocalPlaybackId: String? = null
+
+    /** Publish metadata only; local watch progress remains owned by the ordinary desktop player. */
+    suspend fun publishLocalPlayback(playback: JsonObject) = localPlaybackMutex.withLock {
+        if (!_state.value.accountConnected || _state.value.guestGate || _state.value.activeSession != null) return@withLock
+        val registration = store.loadRegistration() ?: return@withLock
+        try {
+            api.post("receivers/local-playback", registration.receiverToken, buildJsonObject {
+                put("v", ConnectReceiverPolicy.PROTOCOL_VERSION)
+                put("requestId", ConnectReceiverPolicy.newRequestId("local"))
+                put("receiverId", registration.receiverId)
+                put("generation", registration.generation)
+                put("playback", playback)
+            })
+            lastLocalPlaybackId = playback.str("itemId")
+        } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) {
+            // Older backends and transient failures must never interrupt the local player.
+        }
+    }
+
+    fun clearLocalPlayback(itemId: String) {
+        scope.launch {
+            localPlaybackMutex.withLock {
+                if (lastLocalPlaybackId != itemId) return@withLock
+                val registration = store.loadRegistration() ?: return@withLock
+                lastLocalPlaybackId = null
+                try {
+                    api.post("receivers/local-playback", registration.receiverToken, buildJsonObject {
+                        put("v", ConnectReceiverPolicy.PROTOCOL_VERSION)
+                        put("requestId", ConnectReceiverPolicy.newRequestId("local"))
+                        put("receiverId", registration.receiverId)
+                        put("generation", registration.generation)
+                        put("playback", JsonNull)
+                    })
+                } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { }
+            }
+        }
+    }
     @Volatile private var foregroundPushedAtElapsedMs = 0L
     @Volatile private var foregroundPushedValue: Boolean? = null
 
@@ -684,7 +724,21 @@ class ConnectReceiverCoordinator(
         }
         if (command.action !in ConnectReceiverPolicy.NAVIGATION_ACTIONS) {
             val session = current.activeSession
-                ?: return failedReceipt(command, "STALE_STATE", "Nothing is playing on the TV.")
+            if (session == null) {
+                // The backend authorizes local item commands for the same account only.
+                val controls = ConnectReceiverPlaybackBridge.activeControls
+                if (!current.accountConnected || current.guestGate || controls == null ||
+                    !controls.sessionId.startsWith("local_") || command.expectedSessionId != controls.sessionId ||
+                    command.expectedItemId != controls.itemId) {
+                    return failedReceipt(command, "STALE_STATE", "Nothing is playing on the TV.")
+                }
+                val status = withContext(Dispatchers.Main) {
+                    if (command.action == "stop") {
+                        if (controls.navigate("back")) "applied" else "skipped"
+                    } else firstSink()?.applyCommand(command) ?: "rejected"
+                }
+                return if (status == "applied") appliedReceipt(command) else skippedReceipt(command, "unsupported_or_not_ready")
+            }
             if (ConnectReceiverPolicy.isStaleItem(command.expectedSessionId, command.expectedItemId, session.sessionId, session.itemId)) {
                 return failedReceipt(command, "STALE_STATE", "The TV moved to another item.")
             }
@@ -1062,7 +1116,7 @@ class ConnectReceiverCoordinator(
         val descriptor = result.obj("descriptor")
             ?: throw ConnectApiException("UNSUPPORTED_MEDIA", "The stream link is not valid.", httpStatus = 422)
         val url = descriptor.str("url").orEmpty()
-        if (!ConnectReceiverPolicy.isAllowedMediaUrl(url)) {
+        if (!ConnectReceiverPolicy.isAllowedMediaUrl(url, allowHttp = !isGuest)) {
             throw ConnectApiException("UNSUPPORTED_MEDIA", "This stream link is not safe for the TV.", httpStatus = 422)
         }
         val headers = mutableMapOf<String, String>()

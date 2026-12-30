@@ -383,22 +383,17 @@ fun ConnectReceiverPromptHost() {
  */
 @Composable
 fun ConnectReceiverInlineSection() {
-    NativeReceiverPanel()
     val state by ConnectReceiverRuntime.state.collectAsStateWithLifecycle()
     val scope = androidx.compose.runtime.rememberCoroutineScope()
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    com.nuvio.app.connect.ConnectPanelCard {
+        com.nuvio.app.connect.ConnectPanelHeading("This PC as receiver", Icons.Rounded.Tv)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("This PC as receiver", style = MaterialTheme.typography.titleMedium)
                     Text(
                         "${state.receiverName} \u00b7 ${connectPresenceLabel(state.presence)}",
                         style = MaterialTheme.typography.bodySmall,
@@ -454,6 +449,7 @@ fun ConnectReceiverInlineSection() {
             }
         }
     }
+    NativeReceiverPanel()
 }
 
 /**

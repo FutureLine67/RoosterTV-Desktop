@@ -50,7 +50,8 @@ internal fun PlayerDestination(
     val isReceiverLaunch = remember(route.launchId) {
         com.nuvio.app.features.player.ConnectReceiverLaunchRegistry.consume(route.launchId)
     }
-    if (!isReceiverLaunch && com.nuvio.app.connect.ConnectRuntime.handoffActive()) {
+    val isLanLaunch = com.nuvio.app.connect.receiver.ConnectReceiverPlaybackBridge.localLanLaunch?.first == route.launchId
+    if (!isReceiverLaunch && !isLanLaunch && com.nuvio.app.connect.ConnectRuntime.handoffActive()) {
         // Full handoff: the connected TV starts this item instead of the local player.
         LaunchedEffect(launch) {
             if (com.nuvio.app.features.player.tryHandoffPlayerLaunchToConnect(launch)) {

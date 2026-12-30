@@ -5,6 +5,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.connect.receiver.ConnectPlayerControls
@@ -16,6 +17,14 @@ import com.nuvio.app.connect.receiver.ConnectTrackSet
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.delay
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import com.nuvio.app.connect.ConnectIds
+import com.nuvio.app.connect.receiver.ConnectReceiverPolicy
 
 /**
  * Binds the Desktop player to the Connect receiver: registers the remote-control surface while a
@@ -70,6 +79,74 @@ internal fun PlayerScreenRuntime.BindConnectPlayerHost() {
             if (gate.pauseForNativeCast === nativePause) gate.pauseForNativeCast = null
             if (gate.releaseForCutover === release) gate.releaseForCutover = null
             if (gate.restoreAfterFailedCutover === restore) gate.restoreAfterFailedCutover = null
+        }
+    }
+
+    // A player opened directly on this PC is controllable too, without creating a handoff
+    // session or duplicating local watch history. Change IDs whenever the displayed item changes.
+    val lanIds = ConnectReceiverPlaybackBridge.localLanLaunch?.takeIf { it.first == args.launchId }?.second
+    val localSessionId = remember(this, lanIds) { lanIds?.first ?: ConnectReceiverPolicy.newRequestId("local") }
+    val localItemId = remember(this, activeVideoId, activeSeasonNumber, activeEpisodeNumber) {
+        lanIds?.second ?: ConnectReceiverPolicy.newRequestId("item")
+    }
+    if (!isConnectReceiver && !receiverState.guestGate && receiverState.activeSession == null) {
+        DisposableEffect(this, localSessionId, localItemId) {
+            val controls = DesktopConnectPlayerControls({ latestRuntime }, localSessionId, localItemId)
+            ConnectReceiverPlaybackBridge.localLanControls = controls
+            onDispose {
+                if (ConnectReceiverPlaybackBridge.localLanControls === controls) {
+                    ConnectReceiverPlaybackBridge.localLanControls = null
+                }
+            }
+        }
+    }
+    val publishLocal = lanIds == null && !isConnectReceiver && receiverState.accountConnected && !receiverState.guestGate && receiverState.activeSession == null
+    if (publishLocal) {
+        DisposableEffect(this, localSessionId, localItemId) {
+            val controls = DesktopConnectPlayerControls({ latestRuntime }, localSessionId, localItemId)
+            ConnectReceiverPlaybackBridge.activeControls = controls
+            onDispose {
+                if (ConnectReceiverPlaybackBridge.activeControls === controls) ConnectReceiverPlaybackBridge.activeControls = null
+                ConnectReceiverRuntime.coordinator.clearLocalPlayback(localItemId)
+            }
+        }
+        LaunchedEffect(this, localSessionId, localItemId) {
+            val json = Json { explicitNulls = false; encodeDefaults = false }
+            while (true) {
+                val runtime = latestRuntime
+                val sample = runtime.playbackSnapshot
+                if (runtime.connectCutoverReleased || sample.isEnded) {
+                    ConnectReceiverRuntime.coordinator.clearLocalPlayback(localItemId)
+                } else if (runtime.activeSourceUrl.isNotBlank()) {
+                    val content = runtime.connectContent()
+                    val duration = sample.durationMs.takeIf { it in 1..604800000L }
+                    val payload = buildJsonObject {
+                        put("sessionId", localSessionId)
+                        put("itemId", localItemId)
+                        put("content", json.encodeToJsonElement(com.nuvio.app.connect.ConnectContent.serializer(), content))
+                        put("preview", buildJsonObject {
+                            put("title", ConnectIds.text(runtime.title, 120) ?: "Rooster TV")
+                            if (content.kind == "episode") {
+                                ConnectIds.text(runtime.activeEpisodeTitle, 120)?.let { put("subtitle", it) }
+                            }
+                            val artwork = if (content.kind == "live") {
+                                ConnectIds.artworkUrl(runtime.logo) ?: ConnectIds.artworkUrl(runtime.poster)
+                            } else {
+                                ConnectIds.artworkUrl(runtime.activeEpisodeThumbnail)
+                                    ?: ConnectIds.artworkUrl(runtime.poster) ?: ConnectIds.artworkUrl(runtime.logo)
+                            }
+                            artwork?.let { put("artworkUrl", it) }
+                        })
+                        put("state", if (sample.isLoading) "opening" else if (sample.isPlaying) "playing" else "paused")
+                        put("positionMs", sample.positionMs.coerceIn(0L, 604800000L))
+                        put("durationMs", duration?.let { JsonPrimitive(it) } ?: JsonNull)
+                        put("seekable", content.kind != "live" && duration != null)
+                        put("tracks", json.encodeToJsonElement(com.nuvio.app.connect.ConnectTracks.serializer(), runtime.connectTracksSnapshot()))
+                    }
+                    ConnectReceiverRuntime.coordinator.publishLocalPlayback(payload)
+                }
+                delay(2500L)
+            }
         }
     }
 
@@ -217,6 +294,12 @@ private class DesktopConnectPlayerControls(
     override val sessionId: String,
     override val itemId: String,
 ) : ConnectPlayerControls {
+    override fun localLanPlaybackStarted(): Boolean {
+        val snapshot = runtimeProvider().playbackSnapshot
+        return snapshot.isPlaying && !snapshot.isLoading && !snapshot.isOpening &&
+            (snapshot.positionMs > 0L || snapshot.videoWidth > 0)
+    }
+
     override fun setPaused(paused: Boolean): Boolean {
         val runtime = runtimeProvider()
         val controller = runtime.playerController ?: return false

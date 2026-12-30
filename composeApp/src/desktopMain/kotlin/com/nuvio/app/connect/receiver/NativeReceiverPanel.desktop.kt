@@ -3,6 +3,10 @@ package com.nuvio.app.connect.receiver
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Airplay
+import com.nuvio.app.connect.ConnectPanelCard
+import com.nuvio.app.connect.ConnectPanelHeading
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -20,8 +24,8 @@ actual fun NativeReceiverPanel() {
     LaunchedEffect(connect.activeSession?.sessionId) {
         if (connect.activeSession != null) DesktopAirPlayReceiver.stop()
     }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("AirPlay receiver", style = MaterialTheme.typography.titleMedium)
+    ConnectPanelCard {
+        ConnectPanelHeading("AirPlay receiver", Icons.Rounded.Airplay)
         Text("Mirror an iPhone, iPad or Mac to a separate playback window on this computer.", style = MaterialTheme.typography.bodySmall)
         Text(native.message, style = MaterialTheme.typography.bodySmall)
         native.pin?.let { Text("AirPlay code: $it", style = MaterialTheme.typography.titleLarge) }

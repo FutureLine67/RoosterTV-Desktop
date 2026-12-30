@@ -144,11 +144,11 @@ object ConnectReceiverPolicy {
     }
 
     /** Media URLs never carry credentials and must use HTTPS. */
-    fun isAllowedMediaUrl(url: String?): Boolean {
+    fun isAllowedMediaUrl(url: String?, allowHttp: Boolean = false): Boolean {
         val value = url?.trim().orEmpty()
-        if (!value.startsWith("https://", ignoreCase = true)) return false
+        if (!value.startsWith("https://", ignoreCase = true) && !(allowHttp && value.startsWith("http://", ignoreCase = true))) return false
         if (value.any { it.isWhitespace() || it.code < 0x20 }) return false
-        val authority = value.substringAfter("https://").substringBefore('/')
+        val authority = value.substringAfter("://").substringBefore('/').substringBefore('?').substringBefore('#')
         if (authority.contains('@')) return false
         return authority.isNotBlank()
     }

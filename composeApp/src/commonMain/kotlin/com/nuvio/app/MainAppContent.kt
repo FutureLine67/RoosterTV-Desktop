@@ -279,13 +279,16 @@ internal fun MainAppContent(
         DisposableEffect(navController) {
             val bridge = com.nuvio.app.connect.receiver.ConnectReceiverPlaybackBridge
             bridge.openHandler = { spec ->
+                if (spec.useLocalControl && navController.currentRoute is PlayerRoute) {
+                    false
+                } else {
                 coroutineScope.launch {
                     val launch = PlayerLaunch(
                         profileId = spec.profileId ?: ProfileRepository.activeProfileId,
                         title = spec.title,
                         sourceUrl = spec.streamUrl,
                         sourceHeaders = spec.headers,
-                        streamType = null,
+                        streamType = if (spec.useLocalControl && spec.contentType == "live") "live" else null,
                         logo = null,
                         poster = null,
                         background = null,
@@ -309,10 +312,15 @@ internal fun MainAppContent(
                         initialProgressFraction = null,
                     )
                     val launchId = PlayerLaunchStore.put(launch)
-                    com.nuvio.app.features.player.ConnectReceiverLaunchRegistry.add(launchId)
+                    if (spec.useLocalControl) {
+                        bridge.localLanLaunch = launchId to (spec.sessionId to spec.itemId)
+                    } else {
+                        com.nuvio.app.features.player.ConnectReceiverLaunchRegistry.add(launchId)
+                    }
                     navController.navigate(PlayerRoute(launchId = launchId, title = launch.title))
                 }
                 true
+                }
             }
             bridge.closeHandler = {
                 if (navController.currentRoute is PlayerRoute) {

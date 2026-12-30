@@ -1,11 +1,14 @@
 package com.nuvio.app.connect
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -36,9 +39,14 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Tv
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.SettingsRemote
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -74,6 +82,7 @@ import com.nuvio.app.core.ui.NuvioAsyncImage
 import androidx.compose.ui.window.Dialog
 import com.nuvio.app.core.ui.AppIconResource
 import com.nuvio.app.core.ui.appIconPainter
+import com.nuvio.app.core.ui.nuvio
 
 /**
  * The Rooster TV Connect button: the rooster logo in a round button with a warm orange
@@ -220,43 +229,54 @@ fun ConnectOverlayHost(modifier: Modifier = Modifier, showButton: Boolean = true
     }
 
     if (ui.sheetVisible) {
-        Dialog(onDismissRequest = {
+        val tokens = MaterialTheme.nuvio
+        val close = {
             controller.closeSheet()
             controller.stopObserving()
-        }) {
+        }
+        Dialog(onDismissRequest = close, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+            MaterialTheme(colorScheme = MaterialTheme.colorScheme.copy(
+                primary = tokens.colors.accent,
+                onPrimary = tokens.colors.onAccent,
+                onSurface = tokens.colors.textPrimary,
+                onSurfaceVariant = tokens.colors.textMuted,
+                outline = tokens.colors.borderDefault,
+            )) {
             Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = Color(0xFF23252F),
-                contentColor = Color.White,
-                tonalElevation = 4.dp,
-                modifier = Modifier.fillMaxWidth().heightIn(max = 640.dp),
+                shape = tokens.shapes.dialog,
+                color = tokens.colors.background,
+                contentColor = tokens.colors.textPrimary,
+                border = BorderStroke(tokens.borders.hairline, tokens.colors.borderSubtle),
+                modifier = Modifier.padding(16.dp).widthIn(max = 760.dp).fillMaxWidth().heightIn(max = 760.dp),
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(16.dp),
-                ) {
+                Column {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Surface(shape = tokens.shapes.compactCard, color = tokens.colors.accent.copy(alpha = tokens.opacity.pressed)) {
                             Icon(
                                 painter = appIconPainter(AppIconResource.RoosterConnect),
                                 contentDescription = null,
                                 tint = Color.Unspecified,
-                                modifier = Modifier.size(30.dp),
+                                modifier = Modifier.padding(8.dp).size(30.dp),
                             )
-                            Spacer(Modifier.width(8.dp))
-                            Text("Rooster TV Connect", style = MaterialTheme.typography.titleLarge)
                         }
-                        TextButton(onClick = {
-                            controller.closeSheet()
-                            controller.stopObserving()
-                        }) { Text("Close") }
+                        Column(Modifier.weight(1f)) {
+                            Text("Rooster TV Connect", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                            Text("Cast, receive and control your devices", style = MaterialTheme.typography.bodyMedium, color = tokens.colors.textMuted)
+                        }
+                        IconButton(onClick = close) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Close", tint = tokens.colors.textMuted)
+                        }
                     }
+                    HorizontalDivider(color = tokens.colors.borderSubtle)
+                    Column(
+                        modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                    ConnectDesktopLanPanel(controller)
                     if (ui.busy) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             CircularProgressIndicator(modifier = Modifier.width(20.dp).height(20.dp))
@@ -270,11 +290,9 @@ fun ConnectOverlayHost(modifier: Modifier = Modifier, showButton: Boolean = true
                     ui.notice?.let { message ->
                         Text(message, style = MaterialTheme.typography.bodyMedium)
                     }
-                    Spacer(Modifier.height(8.dp))
 
-                    // Receiver controls for this PC, shown in the same panel as the remote.
+                    // Keep receiver controls available in both device and remote views.
                     com.nuvio.app.connect.receiver.ConnectReceiverInlineSection()
-                    Spacer(Modifier.height(8.dp))
 
                     if (!ui.remoteVisible || ui.selectedReceiver == null) {
                     ui.selectedReceiver?.let { connected ->
@@ -328,7 +346,8 @@ fun ConnectOverlayHost(modifier: Modifier = Modifier, showButton: Boolean = true
                         Spacer(Modifier.height(8.dp))
                     }
 
-                    Text("Cast from this device", style = MaterialTheme.typography.titleMedium)
+                    ConnectPanelCard {
+                    ConnectPanelHeading("Cast from this device", Icons.Rounded.Cast)
                     Text(
                         "Send the current stream with Chromecast or AirPlay. The TV does not need the Rooster TV app.",
                         style = MaterialTheme.typography.bodySmall,
@@ -351,9 +370,10 @@ fun ConnectOverlayHost(modifier: Modifier = Modifier, showButton: Boolean = true
                             Text("AirPlay")
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
+                    }
 
-                    Text("TVs on this account", style = MaterialTheme.typography.titleMedium)
+                    ConnectPanelCard {
+                    ConnectPanelHeading("TVs on this account", Icons.Rounded.Tv)
                     Text("TVs signed in to your account connect directly. A TV that is not signed in shows an 8-digit code to enter below.")
                     if (ui.mode == ConnectMode.Account && !ui.signedIn) {
                         Text("Sign in to list your account TVs.")
@@ -396,8 +416,9 @@ fun ConnectOverlayHost(modifier: Modifier = Modifier, showButton: Boolean = true
                         TextButton(onClick = { controller.launch { refreshDirectory() } }) { Text("Refresh list") }
                     }
 
-                    Spacer(Modifier.height(8.dp))
-                    Text("Connect with code", style = MaterialTheme.typography.titleMedium)
+                    }
+                    ConnectPanelCard {
+                    ConnectPanelHeading("Connect with code", Icons.Rounded.Link)
                     Text("For a TV that is not signed in, type the 8-digit code shown on the TV or receiver.")
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(
@@ -420,6 +441,7 @@ fun ConnectOverlayHost(modifier: Modifier = Modifier, showButton: Boolean = true
                         ) { Text("Connect") }
                     }
 
+                    }
                     val selected = ui.selectedReceiver
                     if (selected != null) {
                         Spacer(Modifier.height(12.dp))
@@ -470,8 +492,8 @@ fun ConnectOverlayHost(modifier: Modifier = Modifier, showButton: Boolean = true
                     }
 
                     }
-                    Spacer(Modifier.height(12.dp))
-                    Text("Rooster TV Remote", style = MaterialTheme.typography.titleMedium)
+                    ConnectPanelCard {
+                    ConnectPanelHeading("Rooster TV Remote", Icons.Rounded.SettingsRemote)
                     if (ui.remoteVisible) {
                         TextButton(onClick = controller::closeRemote) { Text("Devices and pairing") }
                     }
@@ -674,11 +696,39 @@ fun ConnectOverlayHost(modifier: Modifier = Modifier, showButton: Boolean = true
                             }
                         }
                     }
+                    }
                     AccountLiveHistorySection(ui)
                     GuestHistorySection()
+                    }
                 }
             }
+            }
         }
+    }
+}
+
+@Composable
+internal fun ConnectPanelCard(content: @Composable ColumnScope.() -> Unit) {
+    val tokens = MaterialTheme.nuvio
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = tokens.shapes.card,
+        color = tokens.colors.surface,
+        contentColor = tokens.colors.textPrimary,
+        border = BorderStroke(tokens.borders.hairline, tokens.colors.borderSubtle),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+    }
+}
+
+@Composable
+internal fun ConnectPanelHeading(title: String, icon: ImageVector) {
+    val tokens = MaterialTheme.nuvio
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Surface(shape = tokens.shapes.compactCard, color = tokens.colors.accent.copy(alpha = tokens.opacity.pressed)) {
+            Icon(icon, contentDescription = null, tint = tokens.colors.accent, modifier = Modifier.padding(8.dp).size(20.dp))
+        }
+        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
     }
 }
 

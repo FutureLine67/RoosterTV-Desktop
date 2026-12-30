@@ -127,12 +127,14 @@ data class ConnectLaunchSpec(
     val nextRef: String?,
     val nextContentJson: String?,
     val nextPreviewTitle: String? = null,
+    val useLocalControl: Boolean = false,
 )
 
 /** Real player controls registered by the player screen while a Connect item is on screen. */
 interface ConnectPlayerControls {
     val sessionId: String
     val itemId: String
+    fun localLanPlaybackStarted(): Boolean = false
     fun setPaused(paused: Boolean): Boolean
     fun seekTo(positionMs: Long): Boolean
     fun setAudioTrack(trackId: String): Boolean
@@ -152,6 +154,8 @@ object ConnectReceiverPlaybackBridge {
     var navigationHandler: ((String) -> Boolean)? = null
     var navigationAllowed: (() -> Boolean)? = null
     var activeControls: ConnectPlayerControls? = null
+    var localLanControls: ConnectPlayerControls? = null
+    var localLanLaunch: Pair<Long, Pair<String, String>>? = null
     private var pendingNext: ConnectNextMeta? = null
     private val _upNext = MutableStateFlow<ConnectNextOffer?>(null)
     val upNext: StateFlow<ConnectNextOffer?> = _upNext
@@ -270,7 +274,7 @@ class ConnectReceiverSinkImpl(
         }
 
         val descriptor = request.descriptor ?: return "unsupported_media"
-        if (!ConnectReceiverPolicy.isAllowedMediaUrl(descriptor.url)) return "unsupported_media"
+        if (!ConnectReceiverPolicy.isAllowedMediaUrl(descriptor.url, allowHttp = !request.isGuest)) return "unsupported_media"
         // Profile activation is staged here and committed by the player only after the
         // first confirmed frame. A failed open or redeem leaves the prior profile active.
         val content = request.content

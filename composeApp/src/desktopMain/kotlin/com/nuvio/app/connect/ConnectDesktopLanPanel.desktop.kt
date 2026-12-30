@@ -1,0 +1,272 @@
+package com.nuvio.app.connect
+
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.*
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import com.nuvio.app.connect.receiver.DesktopLanConnectIdentity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.*
+import java.net.InetAddress
+import java.security.MessageDigest
+import java.security.Signature
+
+private class DesktopPairing(
+    val address: InetAddress,
+    val port: Int,
+    val pin: String,
+    val id: String? = null,
+    val token: String? = null
+)
+
+@Composable
+internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
+    val scope = rememberCoroutineScope()
+    var show by remember { mutableStateOf(false) }
+    var payload by remember { mutableStateOf("") }
+    var receivers by remember { mutableStateOf(emptyList<DesktopLanReceiver>()) }
+    var accountDevices by remember { mutableStateOf(emptySet<DesktopLanReceiver>()) }
+    var selected by remember { mutableStateOf<DesktopLanReceiver?>(null) }
+    var searching by remember { mutableStateOf(false) }
+    var pairing by remember { mutableStateOf<DesktopPairing?>(null) }
+    var status by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    TextButton(onClick = { show = !show; payload = ""; selected = null }) { Text("Local devices") }
+    if (!show) return
+    fun refresh() {
+        if (searching) return
+        searching = true
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val identity = DesktopLanConnectIdentity.value
+                    val devices = discoverDesktopLanReceivers().filterNot { it.pin == identity.publicKeyPin }
+                    val local = runCatching { DesktopLanAccount.issue(identity.publicKey) }.getOrNull()
+                    val own = if (local == null) emptySet() else devices.filter { device ->
+                        val pin = device.pin ?: return@filter false
+                        runCatching {
+                            DesktopLanConnectClient.connect(device.endpoint.address, device.endpoint.port, pin).use { client ->
+                                checkDesktopAccountReceiver(client, pin, local)
+                            }
+                        }.isSuccess
+                    }.toSet()
+                    devices to own
+                }
+                receivers = result.first
+                accountDevices = result.second
+                if (pairing == null) accountDevices.firstOrNull()?.let {
+                    pairing = DesktopPairing(it.endpoint.address, it.endpoint.port, requireNotNull(it.pin))
+                }
+            } finally {
+                searching = false
+            }
+        }
+    }
+    LaunchedEffect(Unit) { refresh() }
+    Text("TVs on your local network")
+    if (searching) Text("Looking for RoosterTV devices…")
+    else if (receivers.isEmpty()) Text("No nearby RoosterTV receivers found.")
+    if (accountDevices.isNotEmpty()) {
+        Text("On your account")
+        accountDevices.forEach { device ->
+            TextButton(onClick = {
+                pairing = DesktopPairing(device.endpoint.address, device.endpoint.port, requireNotNull(device.pin))
+                status = device.name
+            }, enabled = !busy) { Text(device.name) }
+        }
+    }
+    val otherDevices = receivers.filterNot { it in accountDevices }
+    if (otherDevices.isNotEmpty()) {
+        Text("Other devices")
+        otherDevices.forEach { device ->
+            TextButton(onClick = { selected = device; payload = "" }, enabled = !busy) { Text(device.name) }
+        }
+    }
+    TextButton(onClick = { refresh() }, enabled = !searching) { Text("Refresh") }
+    com.nuvio.app.connect.receiver.DesktopLanReceiverPreview()
+    fun pairTv(target: DesktopLanReceiver?) {
+        val qr = payload
+        payload = ""
+        busy = true
+        scope.launch {
+            try {
+                pairing = withContext(Dispatchers.IO) {
+                    val (address, port, pin, secret) = readGuestPairingCode(qr)
+                    if (target != null) {
+                        require(target.endpoint.address == address && target.endpoint.port == port)
+                        require(target.pin == null || target.pin == pin)
+                    }
+                    DesktopLanConnectClient.connect(address, port, pin).use { client ->
+                        val reply = client.exchange("pair", buildJsonObject { put("secret", secret) })
+                        DesktopPairing(address, port, pin, reply.getValue("controllerId").jsonPrimitive.content,
+                            reply.getValue("token").jsonPrimitive.content)
+                    }
+                }
+                selected = null
+                status = "TV paired for this Connect window."
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                status = "Could not pair with the TV on this network."
+            } finally {
+                busy = false
+            }
+        }
+    }
+    selected?.let { device ->
+        AlertDialog(
+            onDismissRequest = { if (!busy) selected = null },
+            title = { Text("Pair with ${device.name}") },
+            text = {
+                OutlinedTextField(payload, { if (it.length <= 1024) payload = it },
+                    label = { Text("Code shown on the TV") }, visualTransformation = PasswordVisualTransformation())
+            },
+            confirmButton = {
+                TextButton(enabled = payload.isNotBlank() && !busy, onClick = { pairTv(device) }) { Text("Connect") }
+            },
+            dismissButton = {
+                TextButton(enabled = !busy, onClick = { selected = null }) { Text("Cancel") }
+            },
+        )
+    }
+    if (selected == null) {
+        OutlinedTextField(payload, { if (it.length <= 1024) payload = it },
+            label = { Text("Guest TV code") }, visualTransformation = PasswordVisualTransformation())
+        TextButton(enabled = payload.isNotBlank() && !busy, onClick = { pairTv(null) }) { Text("Connect with code") }
+    }
+    fun sendToTv(togglePlayback: Boolean) {
+        val saved = pairing ?: return
+        busy = true
+        scope.launch {
+            try {
+                status = withContext(Dispatchers.IO) {
+                    DesktopLanConnectClient.connect(saved.address, saved.port, saved.pin).use { client ->
+                        authenticateDesktopReceiver(client, saved)
+                        val current = client.exchange("state", buildJsonObject {}).get("current") as? JsonObject
+                        if (togglePlayback && current != null) {
+                            val paused = when (current.getValue("state").jsonPrimitive.content) {
+                                "playing" -> true
+                                "paused" -> false
+                                else -> return@use "Playback is not ready to pause or resume."
+                            }
+                            val reply = client.exchange("setPaused", buildJsonObject {
+                                put("sessionId", current.getValue("sessionId"))
+                                put("itemId", current.getValue("itemId"))
+                                put("paused", paused)
+                            })
+                            return@use if (reply["status"]?.jsonPrimitive?.content == "applied") {
+                                if (paused) "Pause sent to the TV." else "Resume sent to the TV."
+                            } else "The TV declined the playback command."
+                        }
+                        current?.get("state")?.jsonPrimitive?.content?.let { "TV playback is $it." }
+                            ?: "TV connected. No local playback is active."
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                status = "The paired TV is unavailable on this network."
+            } finally {
+                busy = false
+            }
+        }
+    }
+    TextButton(enabled = pairing != null && !busy, onClick = { sendToTv(false) }) { Text("Check paired TV") }
+    TextButton(enabled = pairing != null && !busy, onClick = { sendToTv(true) }) { Text("Play or pause TV") }
+    TextButton(enabled = pairing != null && !busy, onClick = {
+        val saved = pairing ?: return@TextButton
+        busy = true
+        scope.launch {
+            try {
+                controller.handoffCurrentStreamLocally { playback, source ->
+                    withContext(Dispatchers.IO) { sendDesktopLanHandoff(saved, playback, source) }
+                }
+                status = "The TV confirmed playback."
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                status = "The TV could not confirm this local handoff."
+            } finally {
+                busy = false
+            }
+        }
+    }) { Text("Send current stream locally") }
+    status?.let { Text(it) }
+}
+
+private fun checkDesktopAccountReceiver(
+    client: DesktopLanConnectClient, pin: String, account: DesktopLanAccount.Identity
+): ByteArray {
+    val identity = client.exchange("accountIdentity", buildJsonObject {})
+    val receiver = DesktopLanAccount.verify(identity.getValue("credential").jsonPrimitive.content)
+    val receiverPin = DesktopLanAccount.encode(MessageDigest.getInstance("SHA-256").digest(receiver.key.encoded))
+    require(receiverPin == pin && receiver.subject == account.credential.subject && account.isCurrent())
+    val nonce = DesktopLanAccount.decode(identity.getValue("nonce").jsonPrimitive.content)
+    require(nonce.size == 32)
+    return DesktopLanAccount.transcript(nonce, receiver.key)
+}
+
+private suspend fun authenticateDesktopReceiver(client: DesktopLanConnectClient, saved: DesktopPairing) {
+    if (saved.id != null && saved.token != null) {
+        val auth = client.exchange("authenticate", buildJsonObject {
+            put("controllerId", saved.id)
+            put("token", saved.token)
+        })
+        require(auth.getValue("controllerId").jsonPrimitive.content == saved.id)
+        return
+    }
+    val identity = DesktopLanConnectIdentity.value
+    val account = requireNotNull(DesktopLanAccount.issue(identity.publicKey))
+    val transcript = checkDesktopAccountReceiver(client, saved.pin, account)
+    val proof = Signature.getInstance("SHA256withECDSAinP1363Format").run {
+        initSign(identity.privateKey)
+        update(transcript)
+        sign()
+    }
+    val reply = client.exchange("authenticateAccount", buildJsonObject {
+        put("credential", account.token)
+        put("proof", DesktopLanAccount.encode(proof))
+    })
+    require(reply["accountAuthenticated"]?.jsonPrimitive?.booleanOrNull == true)
+}
+
+private suspend fun sendDesktopLanHandoff(saved: DesktopPairing, playback: ConnectLocalPlayback, source: ConnectMediaSource) {
+    require(source.headers.isEmpty())
+    val content = requireNotNull(playback.content)
+    val type = when (content.kind) {
+        "movie" -> "movie"
+        "episode" -> "series"
+        "live" -> "live"
+        else -> error("Unsupported local handoff content")
+    }
+    DesktopLanConnectClient.connect(saved.address, saved.port, saved.pin).use { client ->
+        authenticateDesktopReceiver(client, saved)
+        val opened = client.exchange("openItem", buildJsonObject {
+            put("title", playback.title ?: "RoosterTV")
+            put("contentType", type)
+            put("contentId", requireNotNull(if (type == "live") content.stationId else content.catalogId))
+            put("streamUrl", source.url)
+            put("positionMs", if (type == "live") 0L else playback.positionMs.coerceAtLeast(0))
+            content.videoId?.let { put("videoId", it) }
+            content.season?.let { put("season", it) }
+            content.episode?.let { put("episode", it) }
+        })
+        check(opened["status"]?.jsonPrimitive?.content == "opening")
+        val session = opened.getValue("sessionId").jsonPrimitive.content
+        val item = opened.getValue("itemId").jsonPrimitive.content
+        repeat(40) {
+            kotlinx.coroutines.delay(250)
+            val current = client.exchange("state", buildJsonObject {})["current"] as? JsonObject ?: return@repeat
+            if (current["sessionId"]?.jsonPrimitive?.content == session && current["itemId"]?.jsonPrimitive?.content == item) {
+                check(current["state"]?.jsonPrimitive?.content != "error")
+                if (current["firstFrame"]?.jsonPrimitive?.booleanOrNull == true) return
+            }
+        }
+        error("The TV did not confirm playback")
+    }
+}
