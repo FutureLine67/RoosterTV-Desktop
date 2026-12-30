@@ -40,6 +40,7 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
     var pairing by remember { mutableStateOf<DesktopPairing?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var autoplaySession by remember(pairing, roku) { mutableStateOf<String?>(null) }
     TextButton(onClick = { show = !show; payload = ""; selected = null }) { Text("Local devices") }
     DisposableEffect(roku) {
         val endpoint = roku
@@ -196,16 +197,24 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
     }
     TextButton(enabled = (pairing != null || roku != null) && !busy, onClick = { sendToTv(false) }) { Text("Check paired TV") }
     TextButton(enabled = (pairing != null || roku != null) && !busy, onClick = { sendToTv(true) }) { Text("Play or pause TV") }
-    TextButton(enabled = (pairing != null || roku != null) && !busy, onClick = {
+    fun sendStream(autoplay: Boolean) {
         val saved = pairing
         val pairedRoku = roku
         busy = true
         scope.launch {
             try {
+                var armed: String? = null
                 controller.handoffCurrentStreamLocally { playback, source ->
-                    withContext(Dispatchers.IO) { sendDesktopLanHandoff(saved, pairedRoku, playback, source) }
+                    armed = withContext(Dispatchers.IO) {
+                        sendDesktopLanHandoff(saved, pairedRoku, playback, source, autoplay)
+                    }
                 }
-                status = "The TV confirmed playback."
+                autoplaySession = armed
+                status = when {
+                    armed != null -> "The TV confirmed playback and autoplay."
+                    autoplay -> "The TV confirmed playback. Autoplay was unavailable for this handoff."
+                    else -> "The TV confirmed playback."
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -214,7 +223,47 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
                 busy = false
             }
         }
-    }) { Text("Send current stream locally") }
+    }
+    val canSend = (pairing != null || roku != null) && !busy
+    TextButton(enabled = canSend, onClick = { sendStream(false) }) { Text("Send current stream locally") }
+    TextButton(enabled = canSend, onClick = { sendStream(true) }) { Text("Send episode with autoplay") }
+    autoplaySession?.let { armed ->
+        TextButton(enabled = canSend, onClick = {
+            val saved = pairing
+            val pairedRoku = roku
+            busy = true
+            scope.launch {
+                try {
+                    val reply = withContext(Dispatchers.IO) {
+                        withDesktopRemote(saved, pairedRoku) { command ->
+                            val current = command("state", buildJsonObject {})["current"] as? JsonObject
+                            if (current?.get("sessionId")?.jsonPrimitive?.content != armed) {
+                                return@withDesktopRemote null
+                            }
+                            command("cancelNext", buildJsonObject {
+                                put("sessionId", armed)
+                                put("itemId", current.getValue("itemId"))
+                            })
+                        }
+                    }
+                    if (reply == null || reply["status"]?.jsonPrimitive?.content == "applied") {
+                        autoplaySession = null
+                    }
+                    status = when {
+                        reply == null -> "This handoff is no longer playing."
+                        autoplaySession == null -> "TV autoplay canceled."
+                        else -> "The TV declined the autoplay change."
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    status = "The paired TV is unavailable on this network."
+                } finally {
+                    busy = false
+                }
+            }
+        }) { Text("Cancel TV autoplay") }
+    }
     status?.let { Text(it) }
 }
 
@@ -267,8 +316,12 @@ private suspend fun <T> withDesktopRemote(
 }
 
 private suspend fun sendDesktopLanHandoff(
-    saved: DesktopPairing?, roku: DesktopRokuLanEndpoint?, playback: ConnectLocalPlayback, source: ConnectMediaSource
-) {
+    saved: DesktopPairing?,
+    roku: DesktopRokuLanEndpoint?,
+    playback: ConnectLocalPlayback,
+    source: ConnectMediaSource,
+    autoplay: Boolean,
+): String? {
     require(source.headers.isEmpty())
     val content = requireNotNull(playback.content)
     val type = when (content.kind) {
@@ -277,7 +330,7 @@ private suspend fun sendDesktopLanHandoff(
         "live" -> "live"
         else -> error("Unsupported local handoff content")
     }
-    withDesktopRemote(saved, roku) { command ->
+    return withDesktopRemote(saved, roku) { command ->
         val opened = command("openItem", buildJsonObject {
             put("title", playback.title ?: "RoosterTV")
             put("contentType", type)
@@ -296,7 +349,20 @@ private suspend fun sendDesktopLanHandoff(
             val current = command("state", buildJsonObject {})["current"] as? JsonObject ?: return@repeat
             if (current["sessionId"]?.jsonPrimitive?.content == session && current["itemId"]?.jsonPrimitive?.content == item) {
                 check(current["state"]?.jsonPrimitive?.content != "error")
-                if (current["firstFrame"]?.jsonPrimitive?.booleanOrNull == true) return@withDesktopRemote
+                if (current["firstFrame"]?.jsonPrimitive?.booleanOrNull == true) {
+                    if (!autoplay || type != "series") return@withDesktopRemote null
+                    val armed = try {
+                        command("armNext", buildJsonObject {
+                            put("sessionId", session)
+                            put("itemId", item)
+                        })["status"]?.jsonPrimitive?.content == "applied"
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        false
+                    }
+                    return@withDesktopRemote session.takeIf { armed }
+                }
             }
         }
         error("The TV did not confirm playback")
