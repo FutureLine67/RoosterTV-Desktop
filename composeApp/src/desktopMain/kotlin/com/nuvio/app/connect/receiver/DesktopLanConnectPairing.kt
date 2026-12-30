@@ -21,8 +21,7 @@ internal class DesktopLanConnectPairing {
     @Synchronized
     fun issue(address: InetAddress, pin: String): String {
         val secret = token()
-        challenge = digest(secret)
-        issuedAt = System.nanoTime()
+        expect(secret)
         return buildJsonObject {
             put("v", 1)
             put("host", address.hostAddress)
@@ -30,6 +29,13 @@ internal class DesktopLanConnectPairing {
             put("pin", pin)
             put("secret", secret)
         }.toString()
+    }
+
+    @Synchronized
+    fun expect(secret: String) {
+        require(secret.length == 43)
+        challenge = digest(secret)
+        issuedAt = System.nanoTime()
     }
 
     @Synchronized

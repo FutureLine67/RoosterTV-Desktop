@@ -9,7 +9,7 @@ import javax.jmdns.ServiceInfo
 
 private const val connectService = "_roostertv-connect._tcp.local."
 
-internal data class DesktopLanReceiver(val name: String, val endpoint: InetSocketAddress, val pin: String?)
+internal data class DesktopLanReceiver(val name: String, val endpoint: InetSocketAddress, val pin: String?, val transport: String?)
 
 internal fun desktopLanAddresses(): List<Inet4Address> =
     NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
@@ -27,7 +27,7 @@ internal fun discoverDesktopLanReceivers(): List<DesktopLanReceiver> =
                     .filter { it.port in 1..65535 && it.getPropertyString("v") == "1" }
                     .flatMap { service ->
                         service.inet4Addresses.filter { it.isSiteLocalAddress || it.isLinkLocalAddress }
-                            .map { DesktopLanReceiver(service.name, InetSocketAddress(it, service.port), service.getPropertyString("pin")) }
+                            .map { DesktopLanReceiver(service.name, InetSocketAddress(it, service.port), service.getPropertyString("pin"), service.getPropertyString("transport")) }
                     }
             }
         }.getOrDefault(emptyList())

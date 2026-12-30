@@ -7,6 +7,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.nuvio.app.connect.receiver.DesktopLanConnectIdentity
+import com.nuvio.app.connect.receiver.DesktopRokuLanEndpoint
+import com.nuvio.app.connect.receiver.pairDesktopWithRoku
+import com.nuvio.app.connect.receiver.requestDesktopRokuCommand
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -33,10 +36,15 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
     var accountDevices by remember { mutableStateOf(emptySet<DesktopLanReceiver>()) }
     var selected by remember { mutableStateOf<DesktopLanReceiver?>(null) }
     var searching by remember { mutableStateOf(false) }
+    var roku by remember { mutableStateOf<DesktopRokuLanEndpoint?>(null) }
     var pairing by remember { mutableStateOf<DesktopPairing?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     TextButton(onClick = { show = !show; payload = ""; selected = null }) { Text("Local devices") }
+    DisposableEffect(roku) {
+        val endpoint = roku
+        onDispose { endpoint?.close() }
+    }
     if (!show) return
     fun refresh() {
         if (searching) return
@@ -59,7 +67,7 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
                 }
                 receivers = result.first
                 accountDevices = result.second
-                if (pairing == null) accountDevices.firstOrNull()?.let {
+                if (pairing == null && roku == null) accountDevices.firstOrNull()?.let {
                     pairing = DesktopPairing(it.endpoint.address, it.endpoint.port, requireNotNull(it.pin))
                 }
             } finally {
@@ -75,6 +83,7 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
         Text("On your account")
         accountDevices.forEach { device ->
             TextButton(onClick = {
+                roku = null
                 pairing = DesktopPairing(device.endpoint.address, device.endpoint.port, requireNotNull(device.pin))
                 status = device.name
             }, enabled = !busy) { Text(device.name) }
@@ -95,17 +104,25 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
         busy = true
         scope.launch {
             try {
-                pairing = withContext(Dispatchers.IO) {
-                    val (address, port, pin, secret) = readGuestPairingCode(qr)
-                    if (target != null) {
-                        require(target.endpoint.address == address && target.endpoint.port == port)
-                        require(target.pin == null || target.pin == pin)
+                if (target?.transport == "roku-https-poll") {
+                    roku?.close()
+                    roku = null
+                    roku = pairDesktopWithRoku(target, qr)
+                    pairing = null
+                } else {
+                    pairing = withContext(Dispatchers.IO) {
+                        val (address, port, pin, secret) = readGuestPairingCode(qr)
+                        if (target != null) {
+                            require(target.endpoint.address == address && target.endpoint.port == port)
+                            require(target.pin == null || target.pin == pin)
+                        }
+                        DesktopLanConnectClient.connect(address, port, pin).use { client ->
+                            val reply = client.exchange("pair", buildJsonObject { put("secret", secret) })
+                            DesktopPairing(address, port, pin, reply.getValue("controllerId").jsonPrimitive.content,
+                                reply.getValue("token").jsonPrimitive.content)
+                        }
                     }
-                    DesktopLanConnectClient.connect(address, port, pin).use { client ->
-                        val reply = client.exchange("pair", buildJsonObject { put("secret", secret) })
-                        DesktopPairing(address, port, pin, reply.getValue("controllerId").jsonPrimitive.content,
-                            reply.getValue("token").jsonPrimitive.content)
-                    }
+                    roku = null
                 }
                 selected = null
                 status = "TV paired for this Connect window."
@@ -140,26 +157,27 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
         TextButton(enabled = payload.isNotBlank() && !busy, onClick = { pairTv(null) }) { Text("Connect with code") }
     }
     fun sendToTv(togglePlayback: Boolean) {
-        val saved = pairing ?: return
+        val saved = pairing
+        val pairedRoku = roku
+        if (saved == null && pairedRoku == null) return
         busy = true
         scope.launch {
             try {
                 status = withContext(Dispatchers.IO) {
-                    DesktopLanConnectClient.connect(saved.address, saved.port, saved.pin).use { client ->
-                        authenticateDesktopReceiver(client, saved)
-                        val current = client.exchange("state", buildJsonObject {}).get("current") as? JsonObject
+                    withDesktopRemote(saved, pairedRoku) { command ->
+                        val current = command("state", buildJsonObject {}).get("current") as? JsonObject
                         if (togglePlayback && current != null) {
                             val paused = when (current.getValue("state").jsonPrimitive.content) {
                                 "playing" -> true
                                 "paused" -> false
-                                else -> return@use "Playback is not ready to pause or resume."
+                                else -> return@withDesktopRemote "Playback is not ready to pause or resume."
                             }
-                            val reply = client.exchange("setPaused", buildJsonObject {
+                            val reply = command("setPaused", buildJsonObject {
                                 put("sessionId", current.getValue("sessionId"))
                                 put("itemId", current.getValue("itemId"))
                                 put("paused", paused)
                             })
-                            return@use if (reply["status"]?.jsonPrimitive?.content == "applied") {
+                            return@withDesktopRemote if (reply["status"]?.jsonPrimitive?.content == "applied") {
                                 if (paused) "Pause sent to the TV." else "Resume sent to the TV."
                             } else "The TV declined the playback command."
                         }
@@ -176,15 +194,16 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
             }
         }
     }
-    TextButton(enabled = pairing != null && !busy, onClick = { sendToTv(false) }) { Text("Check paired TV") }
-    TextButton(enabled = pairing != null && !busy, onClick = { sendToTv(true) }) { Text("Play or pause TV") }
-    TextButton(enabled = pairing != null && !busy, onClick = {
-        val saved = pairing ?: return@TextButton
+    TextButton(enabled = (pairing != null || roku != null) && !busy, onClick = { sendToTv(false) }) { Text("Check paired TV") }
+    TextButton(enabled = (pairing != null || roku != null) && !busy, onClick = { sendToTv(true) }) { Text("Play or pause TV") }
+    TextButton(enabled = (pairing != null || roku != null) && !busy, onClick = {
+        val saved = pairing
+        val pairedRoku = roku
         busy = true
         scope.launch {
             try {
                 controller.handoffCurrentStreamLocally { playback, source ->
-                    withContext(Dispatchers.IO) { sendDesktopLanHandoff(saved, playback, source) }
+                    withContext(Dispatchers.IO) { sendDesktopLanHandoff(saved, pairedRoku, playback, source) }
                 }
                 status = "The TV confirmed playback."
             } catch (cancelled: CancellationException) {
@@ -235,7 +254,21 @@ private suspend fun authenticateDesktopReceiver(client: DesktopLanConnectClient,
     require(reply["accountAuthenticated"]?.jsonPrimitive?.booleanOrNull == true)
 }
 
-private suspend fun sendDesktopLanHandoff(saved: DesktopPairing, playback: ConnectLocalPlayback, source: ConnectMediaSource) {
+private suspend fun <T> withDesktopRemote(
+    saved: DesktopPairing?, roku: DesktopRokuLanEndpoint?,
+    use: suspend (suspend (String, JsonObject) -> JsonObject) -> T,
+): T {
+    if (roku != null) return use { type, body -> requestDesktopRokuCommand(roku, type, body) }
+    requireNotNull(saved)
+    return DesktopLanConnectClient.connect(saved.address, saved.port, saved.pin).use { client ->
+        authenticateDesktopReceiver(client, saved)
+        use { type, body -> client.exchange(type, body) }
+    }
+}
+
+private suspend fun sendDesktopLanHandoff(
+    saved: DesktopPairing?, roku: DesktopRokuLanEndpoint?, playback: ConnectLocalPlayback, source: ConnectMediaSource
+) {
     require(source.headers.isEmpty())
     val content = requireNotNull(playback.content)
     val type = when (content.kind) {
@@ -244,9 +277,8 @@ private suspend fun sendDesktopLanHandoff(saved: DesktopPairing, playback: Conne
         "live" -> "live"
         else -> error("Unsupported local handoff content")
     }
-    DesktopLanConnectClient.connect(saved.address, saved.port, saved.pin).use { client ->
-        authenticateDesktopReceiver(client, saved)
-        val opened = client.exchange("openItem", buildJsonObject {
+    withDesktopRemote(saved, roku) { command ->
+        val opened = command("openItem", buildJsonObject {
             put("title", playback.title ?: "RoosterTV")
             put("contentType", type)
             put("contentId", requireNotNull(if (type == "live") content.stationId else content.catalogId))
@@ -261,10 +293,10 @@ private suspend fun sendDesktopLanHandoff(saved: DesktopPairing, playback: Conne
         val item = opened.getValue("itemId").jsonPrimitive.content
         repeat(40) {
             kotlinx.coroutines.delay(250)
-            val current = client.exchange("state", buildJsonObject {})["current"] as? JsonObject ?: return@repeat
+            val current = command("state", buildJsonObject {})["current"] as? JsonObject ?: return@repeat
             if (current["sessionId"]?.jsonPrimitive?.content == session && current["itemId"]?.jsonPrimitive?.content == item) {
                 check(current["state"]?.jsonPrimitive?.content != "error")
-                if (current["firstFrame"]?.jsonPrimitive?.booleanOrNull == true) return
+                if (current["firstFrame"]?.jsonPrimitive?.booleanOrNull == true) return@withDesktopRemote
             }
         }
         error("The TV did not confirm playback")
