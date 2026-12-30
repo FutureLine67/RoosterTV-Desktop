@@ -74,14 +74,16 @@ internal object DesktopLanAccount {
         }
     }
 
-    fun verify(token: String): Credential {
+    fun verify(token: String): Credential = verify(token, issuer)
+
+    internal fun verify(token: String, trustedIssuer: ECPublicKey): Credential {
         require(token.length <= 2048)
         val parts = token.split('.')
         require(parts.size == 3)
         val header = Json.parseToJsonElement(decode(parts[0]).decodeToString()).jsonObject
         require(header["alg"]?.jsonPrimitive?.content == "ES256")
         require(header["typ"]?.jsonPrimitive?.content == "roostertv-device+jwt")
-        require(verifySignature(issuer, decode(parts[2]), "${parts[0]}.${parts[1]}".encodeToByteArray()))
+        require(verifySignature(trustedIssuer, decode(parts[2]), "${parts[0]}.${parts[1]}".encodeToByteArray()))
         val claims = Json.parseToJsonElement(decode(parts[1]).decodeToString()).jsonObject
         require(claims["iss"]?.jsonPrimitive?.content == "https://api.roostertv.app")
         require(claims["aud"]?.jsonPrimitive?.content == "roostertv-local-device")
