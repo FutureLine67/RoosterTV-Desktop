@@ -579,7 +579,7 @@ internal fun PlayerScreenRuntime.playNextEpisode(automatic: Boolean = false) {
     fun isCurrentRequest(): Boolean = playbackKey == activePlaybackKey &&
         nextEpisodeInfo?.videoId == nextVideoId &&
         (!automatic || (
-            playerSettingsUiState.streamAutoPlayNextEpisodeEnabled &&
+            nextEpisodeAutoplayEnabled &&
                 !nextEpisodeCardDismissed && isAtNextEpisodeThreshold()
             ))
     if (!isCurrentRequest()) return
@@ -592,7 +592,7 @@ internal fun PlayerScreenRuntime.playNextEpisode(automatic: Boolean = false) {
         parentMetaId = parentMetaId,
         parentMetaType = parentMetaType,
         contentType = contentType,
-        settings = playerSettingsUiState,
+        settings = playerSettingsUiState.copy(streamAutoPlayNextEpisodeEnabled = nextEpisodeAutoplayEnabled),
         currentStreamBingeGroup = currentStreamBingeGroup,
         onDownloadedEpisodeSelected = { item, episode ->
             if (isCurrentRequest()) switchToDownloadedEpisode(item, episode, isAutoPlay = automatic)

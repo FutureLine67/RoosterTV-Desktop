@@ -943,9 +943,9 @@ private fun PlayerScreenRuntime.BindPlayerMetadataAndSkipEffects() {
         } else null
     }
 
-    LaunchedEffect(playbackSnapshot.isEnded) {
+    LaunchedEffect(playbackSnapshot.isEnded, nextEpisodeAutoplayEnabled) {
         if (playbackSnapshot.isEnded && nextEpisodeCardDismissed &&
-            playerSettingsUiState.streamAutoPlayNextEpisodeEnabled &&
+            nextEpisodeAutoplayEnabled &&
             nextEpisodeInfo?.hasAired == true
         ) {
             nextEpisodeCardDismissed = false
@@ -964,19 +964,19 @@ private fun PlayerScreenRuntime.BindPlayerMetadataAndSkipEffects() {
         playerSettingsUiState.nextEpisodeThresholdMode,
         playerSettingsUiState.nextEpisodeThresholdPercent,
         playerSettingsUiState.nextEpisodeThresholdMinutesBeforeEnd,
-        playerSettingsUiState.streamAutoPlayNextEpisodeEnabled,
+        nextEpisodeAutoplayEnabled,
         nextEpisodeCardDismissed,
     ) {
         val shouldShow = nextEpisodeInfo != null && !nextEpisodeCardDismissed && isAtNextEpisodeThreshold()
         if (nextEpisodeAutoPlayAutomatic &&
-            (!shouldShow || !playerSettingsUiState.streamAutoPlayNextEpisodeEnabled)
+            (!shouldShow || !nextEpisodeAutoplayEnabled)
         ) {
             cancelNextEpisodeAutoPlay()
         }
         if (shouldShow && (!showNextEpisodeCard ||
                 (playbackSnapshot.isEnded && !nextEpisodeAutoPlaySearching && nextEpisodeAutoPlayCountdown == null))) {
             showNextEpisodeCard = true
-            val autoPlayNextEpisode = playerSettingsUiState.streamAutoPlayNextEpisodeEnabled && playbackSnapshot.isEnded
+            val autoPlayNextEpisode = nextEpisodeAutoplayEnabled && playbackSnapshot.isEnded
             val nextEpisodeHasAired = nextEpisodeInfo?.hasAired == true
             when {
                 // Only the party host advances episodes, so guests get neither autoplay nor the prompt.

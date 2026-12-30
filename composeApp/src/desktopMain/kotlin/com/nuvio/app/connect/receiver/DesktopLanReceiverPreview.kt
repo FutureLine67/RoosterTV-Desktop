@@ -120,6 +120,8 @@ private object DesktopLanPreviewRuntime {
                             put("itemId", controls.itemId)
                             put("state", if (playback.playing) "playing" else "paused")
                             put("positionMs", playback.positionMs)
+                            put("durationMs", controls.localLanDurationMs())
+                            put("live", playback.content.kind == "live")
                             put("firstFrame", controls.localLanPlaybackStarted())
                         })
                     } else if (type == "openItem" && !ConnectReceiverRuntime.state.value.guestGate &&
@@ -136,10 +138,12 @@ private object DesktopLanPreviewRuntime {
                             }
                             type == "seekTo" -> {
                                 val target = body["positionMs"]?.jsonPrimitive?.longOrNull
-                                if (target != null && target >= 0 && controls.seekTo(target)) "applied" else "rejected"
+                                if (playback.content?.kind != "live" && target != null && target >= 0 && controls.seekTo(target)) "applied" else "rejected"
                             }
                             type == "stop" -> if (controls.stop()) "applied" else "rejected"
-                            type == "cancelNext" -> if (controls.cancelNext()) "applied" else "rejected"
+                            type == "armNext" || type == "cancelNext" -> {
+                                if (controls.setLocalLanAutoplay(type == "armNext")) "applied" else "unsupported_command"
+                            }
                             else -> "unsupported_command"
                         }
                         put("status", status)

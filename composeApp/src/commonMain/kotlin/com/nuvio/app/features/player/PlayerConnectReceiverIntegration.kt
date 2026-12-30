@@ -87,7 +87,8 @@ internal fun PlayerScreenRuntime.BindConnectPlayerHost() {
     val lanIds = ConnectReceiverPlaybackBridge.localLanLaunch?.takeIf { it.first == args.launchId }?.second
     val localSessionId = remember(this, lanIds) { lanIds?.first ?: ConnectReceiverPolicy.newRequestId("local") }
     val localItemId = remember(this, activeVideoId, activeSeasonNumber, activeEpisodeNumber) {
-        lanIds?.second ?: ConnectReceiverPolicy.newRequestId("item")
+        lanIds?.second?.takeIf { activeVideoId == args.videoId && activeSeasonNumber == args.seasonNumber &&
+            activeEpisodeNumber == args.episodeNumber } ?: ConnectReceiverPolicy.newRequestId("item")
     }
     if (!isConnectReceiver && !receiverState.guestGate && receiverState.activeSession == null) {
         DisposableEffect(this, localSessionId, localItemId) {
@@ -298,6 +299,19 @@ private class DesktopConnectPlayerControls(
         val snapshot = runtimeProvider().playbackSnapshot
         return snapshot.isPlaying && !snapshot.isLoading && !snapshot.isOpening &&
             (snapshot.positionMs > 0L || snapshot.videoWidth > 0)
+    }
+
+    override fun localLanDurationMs(): Long = runtimeProvider().playbackSnapshot.durationMs
+
+    override fun setLocalLanAutoplay(enabled: Boolean): Boolean {
+        val runtime = runtimeProvider()
+        if (!runtime.isSeries) return false
+        runtime.localLanAutoplay = enabled
+        if (!enabled) {
+            runtime.cancelNextEpisodeAutoPlay()
+            runtime.cancelStillWatchingPrompt()
+        }
+        return true
     }
 
     override fun setPaused(paused: Boolean): Boolean {

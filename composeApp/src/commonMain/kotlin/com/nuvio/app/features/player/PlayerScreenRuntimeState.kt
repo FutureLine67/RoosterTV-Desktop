@@ -297,6 +297,9 @@ internal class PlayerScreenRuntime(
     var nextEpisodeInfo by mutableStateOf<NextEpisodeInfo?>(null)
     var showNextEpisodeCard by mutableStateOf(false)
     var nextEpisodeCardDismissed by mutableStateOf(false)
+    var localLanAutoplay by mutableStateOf<Boolean?>(null)
+    val nextEpisodeAutoplayEnabled: Boolean
+        get() = localLanAutoplay ?: playerSettingsUiState.streamAutoPlayNextEpisodeEnabled
     var nextEpisodeAutoPlaySearching by mutableStateOf(false)
     var nextEpisodeAutoPlaySourceName by mutableStateOf<String?>(null)
     var nextEpisodeAutoPlayCountdown by mutableStateOf<Int?>(null)
