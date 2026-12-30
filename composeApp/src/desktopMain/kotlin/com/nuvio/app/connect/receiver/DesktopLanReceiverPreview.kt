@@ -12,6 +12,7 @@ import com.nuvio.app.connect.DesktopLanAccount
 import com.nuvio.app.connect.advertiseDesktopLanReceiver
 import com.nuvio.app.connect.desktopLanAddresses
 import com.nuvio.app.connect.compactDesktopGuestCode
+import com.nuvio.app.core.storage.DesktopStorage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
@@ -56,8 +57,9 @@ internal fun DesktopLanReceiverPreview() {
     DesktopLanPreviewRuntime.error?.let { Text(it) }
 }
 
-private object DesktopLanPreviewRuntime {
+internal object DesktopLanPreviewRuntime {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val preferences by lazy { DesktopStorage.store("local_connect_receiver") }
     private var listener: Job? = null
     private var codeExpiry: Job? = null
     private var issueGuestCode by mutableStateOf<(() -> String)?>(null)
@@ -69,7 +71,20 @@ private object DesktopLanPreviewRuntime {
     var error by mutableStateOf<String?>(null)
         private set
 
-    fun stop() { listener?.cancel() }
+    suspend fun startIfEnabled() {
+        val address = withContext(Dispatchers.IO) {
+            if (preferences.getBoolean("enabled") == false) null
+            else desktopLanAddresses().firstOrNull()
+        }
+        address?.let(::startListener)
+    }
+
+    fun stop() {
+        preferences.putBoolean("enabled", false)
+        shutdown()
+    }
+
+    fun shutdown() { listener?.cancel() }
 
     fun newGuestCode() {
         val issue = issueGuestCode ?: return
@@ -82,6 +97,11 @@ private object DesktopLanPreviewRuntime {
     }
 
     fun start(address: Inet4Address) {
+        preferences.putBoolean("enabled", true)
+        startListener(address)
+    }
+
+    private fun startListener(address: Inet4Address) {
         if (running) return
         running = true
         error = null
@@ -108,7 +128,6 @@ private object DesktopLanPreviewRuntime {
                 }
                 withContext(Dispatchers.Main.immediate) {
                     issueGuestCode = { pairing.issue(address, identity.publicKeyPin) }
-                    newGuestCode()
                 }
             }, pairing::authenticate, pairing::isAuthorized, { type, body ->
                 withContext(Dispatchers.Main.immediate) {
