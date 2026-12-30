@@ -1,5 +1,6 @@
 package com.nuvio.app.connect.receiver
 
+import com.nuvio.app.isDesktop
 import com.nuvio.app.core.network.createApiHttpClient
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -45,6 +46,11 @@ class ConnectReceiverApi(
     }
 
     suspend fun post(path: String, bearer: String?, body: JsonObject): ConnectReceiverApiResult {
+        if (isDesktop) throw ConnectApiException(
+            code = "LAN_ONLY",
+            message = "RoosterTV Connect uses the local network.",
+            retryable = false,
+        )
         val response = try {
             client.request("$baseUrl/${path.trimStart('/')}") {
                 method = HttpMethod.Post
@@ -65,6 +71,11 @@ class ConnectReceiverApi(
     }
 
     suspend fun get(path: String, bearer: String?): ConnectReceiverApiResult {
+        if (isDesktop) throw ConnectApiException(
+            code = "LAN_ONLY",
+            message = "RoosterTV Connect uses the local network.",
+            retryable = false,
+        )
         val response = try {
             client.request("$baseUrl/${path.trimStart('/')}") {
                 method = HttpMethod.Get

@@ -1,5 +1,6 @@
 package com.nuvio.app.connect.receiver
 
+import com.nuvio.app.isDesktop
 import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.network.SupabaseProvider
@@ -114,7 +115,7 @@ class ConnectReceiverCoordinator(
     // ---- Lifecycle -------------------------------------------------------
 
     fun setForeground(active: Boolean) {
-        if (foreground == active) return
+        if (isDesktop || foreground == active) return
         foreground = active
         if (active) {
             _state.update { it.copy(presence = ConnectPresence.CONNECTING, lastError = null) }

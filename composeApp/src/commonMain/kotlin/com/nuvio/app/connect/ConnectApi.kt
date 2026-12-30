@@ -1,5 +1,6 @@
 package com.nuvio.app.connect
 
+import com.nuvio.app.isDesktop
 import io.ktor.client.HttpClient
 import io.ktor.client.request.header
 import io.ktor.client.request.request
@@ -85,6 +86,11 @@ class HttpConnectApi(
         token: String?,
         body: JsonObject? = null,
     ): JsonElement {
+        if (isDesktop) throw ConnectApiException(
+            code = "LAN_ONLY",
+            message = "RoosterTV Connect uses the local network.",
+            retryable = false,
+        )
         val url = if (path.startsWith("http")) path else "$baseUrl/${path.trimStart('/')}"
         val response = try {
             client.request(url) {

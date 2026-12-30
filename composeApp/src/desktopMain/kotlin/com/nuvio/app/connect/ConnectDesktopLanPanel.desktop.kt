@@ -30,7 +30,6 @@ private class DesktopPairing(
 @Composable
 internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
     val scope = rememberCoroutineScope()
-    var show by remember { mutableStateOf(false) }
     var payload by remember { mutableStateOf("") }
     var receivers by remember { mutableStateOf(emptyList<DesktopLanReceiver>()) }
     var accountDevices by remember { mutableStateOf(emptySet<DesktopLanReceiver>()) }
@@ -41,12 +40,10 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
     var status by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var autoplaySession by remember(pairing, roku) { mutableStateOf<String?>(null) }
-    TextButton(onClick = { show = !show; payload = ""; selected = null }) { Text("Local devices") }
     DisposableEffect(roku) {
         val endpoint = roku
         onDispose { endpoint?.close() }
     }
-    if (!show) return
     fun refresh() {
         if (searching) return
         searching = true

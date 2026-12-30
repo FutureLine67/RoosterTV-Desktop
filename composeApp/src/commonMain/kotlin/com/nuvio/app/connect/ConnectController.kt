@@ -1,5 +1,6 @@
 package com.nuvio.app.connect
 
+import com.nuvio.app.isDesktop
 import com.nuvio.app.connect.receiver.ConnectReceiverRuntime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -123,7 +124,7 @@ class ConnectController(
                 localPlayback = localPlayback(),
             )
         }
-        if (_ui.value.mode == ConnectMode.Account) refreshDirectory()
+        if (!isDesktop && _ui.value.mode == ConnectMode.Account) refreshDirectory()
     }
 
     fun closeSheet() {

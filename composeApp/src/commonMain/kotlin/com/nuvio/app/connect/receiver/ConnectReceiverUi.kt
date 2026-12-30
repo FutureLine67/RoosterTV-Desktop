@@ -1,5 +1,6 @@
 package com.nuvio.app.connect.receiver
 
+import com.nuvio.app.isDesktop
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -63,6 +64,7 @@ fun ConnectReceiverHost(
     modifier: Modifier = Modifier,
     showButton: Boolean = true,
 ) {
+    if (isDesktop) return
     val state by ConnectReceiverRuntime.state.collectAsStateWithLifecycle()
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     var panelVisible by remember { mutableStateOf(false) }
