@@ -317,7 +317,7 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
             label = { Text("Guest TV code") }, visualTransformation = PasswordVisualTransformation())
         TextButton(enabled = payload.isNotBlank() && !busy, onClick = { pairTv(null) }) { Text("Connect with code") }
     }
-    fun sendToTv(togglePlayback: Boolean) {
+    fun sendToTv(togglePlayback: Boolean = false, seekOffsetMs: Long = 0, stopPlayback: Boolean = false) {
         val saved = pairing
         if (saved == null && roku == null) return
         busy = true
@@ -327,7 +327,32 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
                 status = withContext(Dispatchers.IO) {
                     withDesktopRemote(saved, pairedRoku) { command ->
                         val current = command("state", buildJsonObject {}).get("current") as? JsonObject
-                        if (togglePlayback && current != null) {
+                        if (current == null) return@withDesktopRemote "TV connected. No local playback is active."
+                        if (stopPlayback) {
+                            val reply = command("stop", buildJsonObject {
+                                put("sessionId", current.getValue("sessionId"))
+                                put("itemId", current.getValue("itemId"))
+                            })
+                            return@withDesktopRemote if (reply["status"]?.jsonPrimitive?.content == "applied") {
+                                "Stop sent to the TV."
+                            } else "The TV declined the stop command."
+                        }
+                        if (seekOffsetMs != 0L) {
+                            val position = current["positionMs"]?.jsonPrimitive?.content?.toLongOrNull()
+                            val duration = current["durationMs"]?.jsonPrimitive?.content?.toLongOrNull()
+                            if (current["live"]?.jsonPrimitive?.content == "true" ||
+                                position == null || duration == null || position !in 0L..duration
+                            ) return@withDesktopRemote "This playback cannot be skipped."
+                            val reply = command("seekTo", buildJsonObject {
+                                put("sessionId", current.getValue("sessionId"))
+                                put("itemId", current.getValue("itemId"))
+                                put("positionMs", position + seekOffsetMs.coerceIn(-position, duration - position))
+                            })
+                            return@withDesktopRemote if (reply["status"]?.jsonPrimitive?.content == "applied") {
+                                "Seek sent to the TV."
+                            } else "The TV declined the seek command."
+                        }
+                        if (togglePlayback) {
                             val paused = when (current.getValue("state").jsonPrimitive.content) {
                                 "playing" -> true
                                 "paused" -> false
@@ -342,8 +367,8 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
                                 if (paused) "Pause sent to the TV." else "Resume sent to the TV."
                             } else "The TV declined the playback command."
                         }
-                        current?.get("state")?.jsonPrimitive?.content?.let { "TV playback is $it." }
-                            ?: "TV connected. No local playback is active."
+                        current["state"]?.jsonPrimitive?.content?.let { "TV playback is $it." }
+                            ?: "TV connected."
                     }
                 }
             } catch (cancelled: CancellationException) {
@@ -355,8 +380,12 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
             }
         }
     }
-    TextButton(enabled = (pairing != null || roku != null) && !busy, onClick = { sendToTv(false) }) { Text("Check paired TV") }
-    TextButton(enabled = (pairing != null || roku != null) && !busy, onClick = { sendToTv(true) }) { Text("Play or pause TV") }
+    val canSend = (pairing != null || roku != null) && !busy
+    TextButton(enabled = canSend, onClick = { sendToTv() }) { Text("Check paired TV") }
+    TextButton(enabled = canSend, onClick = { sendToTv(togglePlayback = true) }) { Text("Play or pause TV") }
+    TextButton(enabled = canSend, onClick = { sendToTv(seekOffsetMs = -10_000L) }) { Text("Back 10 seconds") }
+    TextButton(enabled = canSend, onClick = { sendToTv(seekOffsetMs = 10_000L) }) { Text("Forward 10 seconds") }
+    TextButton(enabled = canSend, onClick = { sendToTv(stopPlayback = true) }) { Text("Stop TV playback") }
     fun sendStream(autoplay: Boolean) {
         val saved = pairing
         busy = true
@@ -384,7 +413,6 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
             }
         }
     }
-    val canSend = (pairing != null || roku != null) && !busy
     TextButton(enabled = canSend, onClick = { sendStream(false) }) { Text("Send current stream locally") }
     TextButton(enabled = canSend, onClick = { sendStream(true) }) { Text("Send episode with autoplay") }
     autoplaySession?.let { armed ->
