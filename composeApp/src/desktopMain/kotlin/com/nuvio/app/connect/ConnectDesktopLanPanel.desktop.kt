@@ -45,8 +45,9 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
         onDispose { endpoint?.close() }
     }
     fun refresh() {
-        if (searching) return
+        if (searching || busy) return
         searching = true
+        val tryAutomaticConnection = pairing == null && roku?.isConnected() != true
         scope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
@@ -61,13 +62,25 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
                             }
                         }.isSuccess
                     }.toSet()
-                    devices to own
+                    val automatic = if (local == null || !tryAutomaticConnection) null else own.firstNotNullOfOrNull { device ->
+                        val candidate = DesktopPairing(device.endpoint.address, device.endpoint.port, requireNotNull(device.pin))
+                        try {
+                            DesktopLanConnectClient.connect(candidate.address, candidate.port, candidate.pin).use { client ->
+                                authenticateDesktopReceiver(client, candidate, local)
+                            }
+                            candidate
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                    Triple(devices, own, automatic)
                 }
                 receivers = result.first
                 accountDevices = result.second
-                if (pairing == null && roku == null) accountDevices.firstOrNull()?.let {
-                    pairing = DesktopPairing(it.endpoint.address, it.endpoint.port, requireNotNull(it.pin))
-                }
+                if (!busy && roku?.isConnected() == false) roku = null
+                if (!busy && pairing == null && roku == null) pairing = result.third
             } finally {
                 searching = false
             }
@@ -276,7 +289,11 @@ private fun checkDesktopAccountReceiver(
     return DesktopLanAccount.transcript(nonce, receiver.key)
 }
 
-private suspend fun authenticateDesktopReceiver(client: DesktopLanConnectClient, saved: DesktopPairing) {
+private suspend fun authenticateDesktopReceiver(
+    client: DesktopLanConnectClient,
+    saved: DesktopPairing,
+    issuedAccount: DesktopLanAccount.Identity? = null,
+) {
     if (saved.id != null && saved.token != null) {
         val auth = client.exchange("authenticate", buildJsonObject {
             put("controllerId", saved.id)
@@ -286,7 +303,7 @@ private suspend fun authenticateDesktopReceiver(client: DesktopLanConnectClient,
         return
     }
     val identity = DesktopLanConnectIdentity.value
-    val account = requireNotNull(DesktopLanAccount.issue(identity.publicKey))
+    val account = issuedAccount ?: requireNotNull(DesktopLanAccount.issue(identity.publicKey))
     val transcript = checkDesktopAccountReceiver(client, saved.pin, account)
     val proof = Signature.getInstance("SHA256withECDSAinP1363Format").run {
         initSign(identity.privateKey)
