@@ -45,7 +45,9 @@ internal suspend fun pairDesktopReverseAccount(
         socket.localAddress
     }
     require(address is Inet4Address && (address.isSiteLocalAddress || address.isLinkLocalAddress))
-    val endpoint = DesktopRokuLanEndpoint(address)
+    val endpoint = DesktopRokuLanEndpoint(address, accountIsCurrent = {
+        roku?.isCurrent() ?: (local?.isCurrent() == true)
+    })
     var accepted = false
     try {
         val clientNonce = reverseNonce()

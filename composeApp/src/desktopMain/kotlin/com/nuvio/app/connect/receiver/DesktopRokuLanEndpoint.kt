@@ -15,7 +15,11 @@ import java.net.InetSocketAddress
 import java.util.concurrent.Executors
 
 /** Local controller endpoint for devices that can initiate HTTPS but cannot host TLS. */
-internal class DesktopRokuLanEndpoint(private val address: InetAddress, port: Int = 47653) : Closeable {
+internal class DesktopRokuLanEndpoint(
+    private val address: InetAddress,
+    port: Int = 47653,
+    private val accountIsCurrent: (() -> Boolean)? = null,
+) : Closeable {
     private val identity = DesktopLanConnectIdentity.create(address)
     private val pairing = DesktopLanConnectPairing()
     private val executor = Executors.newSingleThreadExecutor()
@@ -50,11 +54,11 @@ internal class DesktopRokuLanEndpoint(private val address: InetAddress, port: In
 
     @Synchronized
     fun isConnected(): Boolean =
-        controller != null && System.nanoTime() - receivedAt < 15_000_000_000L
+        accountIsCurrent?.invoke() != false && controller != null && System.nanoTime() - receivedAt < 15_000_000_000L
 
     @Synchronized
     fun enqueue(command: JsonObject): Boolean {
-        if (controller == null || System.nanoTime() - receivedAt >= 15_000_000_000L ||
+        if (!isConnected() ||
             command.toString().toByteArray().size > 12_000
         ) return false
         if (pending?.let { System.nanoTime() < it.expires } == true) return false
@@ -85,6 +89,7 @@ internal class DesktopRokuLanEndpoint(private val address: InetAddress, port: In
 
     @Synchronized
     private fun dispatch(path: String, body: JsonObject): JsonObject? {
+        if (accountIsCurrent?.invoke() == false) return null
         if (path == "/lan-connect/pair" || path == "/lan-connect/pair-account") {
             if (controller != null) return null
             val credential = if (path == "/lan-connect/pair-account") {
