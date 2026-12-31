@@ -38,7 +38,7 @@ cd RoosterTV-Desktop
 ### Run the app
 
 ```bash
-./gradlew :composeApp:run
+bash ./gradlew :composeApp:run
 ```
 
 On Windows PowerShell:
@@ -52,7 +52,7 @@ On Windows PowerShell:
 Build a release package for the current host:
 
 ```bash
-./gradlew :composeApp:packageReleaseDistributionForCurrentOS
+bash ./gradlew :composeApp:packageReleaseDistributionForCurrentOS
 ```
 
 For platform-specific packaging:
@@ -66,18 +66,22 @@ Windows PowerShell:
 macOS:
 
 ```bash
-./gradlew :composeApp:packageReleaseDmg --no-configuration-cache
+bash ./gradlew :composeApp:packageReleaseDmg --no-configuration-cache
 ```
 
 Linux:
 
 ```bash
-./gradlew :composeApp:packageReleaseDeb
+bash ./gradlew :composeApp:packageReleaseDeb
 ```
 
 The shared app is built with Kotlin Multiplatform and Compose Multiplatform.
 
 ### macOS
+
+To build in Xcode, open `RoosterTV-Desktop.xcodeproj`, choose the **RoosterTV Desktop** scheme and **My Mac**, then select **Product → Build**. Choose **Product → Run** to build and launch the macOS app. The target invokes the Gradle desktop build and publishes the DMG to `composeApp/build/compose/release-dmgs/`. The bundled iOS project builds the iPhone and iPad app.
+
+For a local build, have a JDK and Python 3.13 installed, and fetch the native media libraries for your architecture with Git LFS. Gradle uses JDK 25 for the desktop toolchain and can provision it when needed.
 
 The [macOS workflow](.github/workflows/macos-dmg.yml) builds separate DMGs on native Apple silicon and Intel runners. Each job fetches its Git LFS libraries, packages the app with the RoosterTV backend, mounts the image, loads the native player libraries, checks the opening video and launches the app. The workflow requires the repository variable `NUVIO_BACKEND_KEY` for the public client key.
 

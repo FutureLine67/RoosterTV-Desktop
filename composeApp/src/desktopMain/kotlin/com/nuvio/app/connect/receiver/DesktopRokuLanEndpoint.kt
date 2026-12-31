@@ -15,7 +15,11 @@ import java.net.InetSocketAddress
 import java.util.concurrent.Executors
 
 /** Local controller endpoint for devices that can initiate HTTPS but cannot host TLS. */
-internal class DesktopRokuLanEndpoint(private val address: InetAddress, port: Int = 47653) : Closeable {
+internal class DesktopRokuLanEndpoint(
+    private val address: InetAddress,
+    port: Int = 47653,
+    private val accountIsCurrent: (() -> Boolean)? = null,
+) : Closeable {
     private val identity = DesktopLanConnectIdentity.create(address)
     private val pairing = DesktopLanConnectPairing()
     private val executor = Executors.newSingleThreadExecutor()
@@ -25,6 +29,7 @@ internal class DesktopRokuLanEndpoint(private val address: InetAddress, port: In
     private var controller: String? = null
     private var receivedAt = 0L
     private var lastResult: JsonObject? = null
+    private var accountVerifier: ((JsonObject) -> Boolean)? = null
 
     private class Pending(val command: JsonObject, val sequence: Long, val expires: Long, var delivered: Boolean = false)
 
@@ -43,12 +48,17 @@ internal class DesktopRokuLanEndpoint(private val address: InetAddress, port: In
     fun expectPairing(secret: String) = pairing.expect(secret)
 
     @Synchronized
+    fun expectAccountPairing(verify: (JsonObject) -> Boolean) {
+        accountVerifier = verify
+    }
+
+    @Synchronized
     fun isConnected(): Boolean =
-        controller != null && System.nanoTime() - receivedAt < 15_000_000_000L
+        accountIsCurrent?.invoke() != false && controller != null && System.nanoTime() - receivedAt < 15_000_000_000L
 
     @Synchronized
     fun enqueue(command: JsonObject): Boolean {
-        if (controller == null || System.nanoTime() - receivedAt >= 15_000_000_000L ||
+        if (!isConnected() ||
             command.toString().toByteArray().size > 12_000
         ) return false
         if (pending?.let { System.nanoTime() < it.expires } == true) return false
@@ -79,9 +89,17 @@ internal class DesktopRokuLanEndpoint(private val address: InetAddress, port: In
 
     @Synchronized
     private fun dispatch(path: String, body: JsonObject): JsonObject? {
-        if (path == "/lan-connect/pair") {
+        if (accountIsCurrent?.invoke() == false) return null
+        if (path == "/lan-connect/pair" || path == "/lan-connect/pair-account") {
             if (controller != null) return null
-            return pairing.authenticate("pair", body)?.also {
+            val credential = if (path == "/lan-connect/pair-account") {
+                if (accountVerifier?.invoke(body) != true) return null
+                accountVerifier = null
+                pairing.issueVerified()
+            } else {
+                pairing.authenticate("pair", body)
+            }
+            return credential?.also {
                 controller = it.getValue("controllerId").jsonPrimitive.content
                 receivedAt = System.nanoTime()
             }
@@ -108,7 +126,10 @@ internal class DesktopRokuLanEndpoint(private val address: InetAddress, port: In
         }
     }
 
+    private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
+
     override fun close() {
+        if (!closed.compareAndSet(false, true)) return
         server.stop(0)
         executor.shutdownNow()
         pairing.revokeAll()

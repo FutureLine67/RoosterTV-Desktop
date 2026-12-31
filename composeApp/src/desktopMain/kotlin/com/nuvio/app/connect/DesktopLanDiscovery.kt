@@ -10,7 +10,14 @@ import javax.jmdns.ServiceInfo
 private const val connectService = "_roostertv-connect._tcp.local."
 private const val discoveryTimeoutMs = 5_000L
 
-internal data class DesktopLanReceiver(val name: String, val endpoint: InetSocketAddress, val pin: String?, val transport: String?)
+internal data class DesktopLanReceiver(
+    val name: String,
+    val endpoint: InetSocketAddress,
+    val pin: String?,
+    val transport: String?,
+    val supportsReverseAccount: Boolean = false,
+    val supportsRokuAccount: Boolean = false,
+)
 
 internal fun desktopLanAddresses(): List<Inet4Address> =
     NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
@@ -31,7 +38,9 @@ internal fun discoverDesktopLanReceivers(): List<DesktopLanReceiver> =
                     .filter { it.port in 1..65535 && it.getPropertyString("v") == "1" }
                     .flatMap { service ->
                         service.inet4Addresses.filter { it.isSiteLocalAddress || it.isLinkLocalAddress }
-                            .map { DesktopLanReceiver(service.name, InetSocketAddress(it, service.port), service.getPropertyString("pin"), service.getPropertyString("transport")) }
+                            .map { DesktopLanReceiver(service.name, InetSocketAddress(it, service.port), service.getPropertyString("pin"),
+                                service.getPropertyString("transport"), service.getPropertyString("account") == "reverse-v1",
+                                service.getPropertyString("account") == "roku-proof-v1") }
                     }
             }
         }.getOrDefault(emptyList())

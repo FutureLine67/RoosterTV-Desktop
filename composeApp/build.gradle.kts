@@ -613,6 +613,9 @@ val macosPlayerBridgeOutput = layout.buildDirectory.file("native/macos/$macosPla
 val macosPlayerRuntimeOutput = layout.buildDirectory.dir("native/macos-runtime/$macosPlayerBridgeArch")
 val macosPlayerAppResourcesRoot = layout.buildDirectory.dir("generated/macos-player-app-resources")
 val macosDmgArchName = macosPlayerBridgeArch
+// Xcode stages the app in DerivedData to keep file-provider metadata out of codesign.
+val macosPackageBinaries = layout.dir(providers.gradleProperty("nuvio.macos.packageOutputDir").map { file(it) })
+    .orElse(layout.buildDirectory.dir("compose/binaries"))
 val isMacosDmgNotarizationRequested = requestedGradleTasks.any { taskName ->
     taskName == "notarizedmg" || taskName == "notarizereleasedmg"
 }
@@ -1562,6 +1565,7 @@ compose.desktop {
             vendor = "Rooster TV"
             if (isMacHost) {
                 appResourcesRootDir.set(macosPlayerAppResourcesRoot)
+                outputBaseDir.set(macosPackageBinaries)
             }
             modules(
                 "java.instrument",
@@ -1658,7 +1662,7 @@ fun renameMacosDmgOutput(release: Boolean) {
     if (!isMacHost) return
 
     val distributionName = if (release) "main-release" else "main"
-    val outputDir = layout.buildDirectory.dir("compose/binaries/$distributionName/dmg").get().asFile
+    val outputDir = macosPackageBinaries.get().dir("$distributionName/dmg").asFile
     val finalDmg = outputDir.resolve("RoosterTV-macOS-$macosDmgArchName-$desktopReleaseVersionName.dmg")
     val defaultDmg = outputDir.resolve("RoosterTV-$desktopReleasePackageVersion.dmg")
     val sourceDmg = defaultDmg.takeIf { it.exists() }
@@ -1962,7 +1966,7 @@ if (isMacHost) {
         group = "distribution"
         description = "Packages, notarizes, and staples the release macOS DMG using a notarytool keychain profile."
         dependsOn("packageReleaseDmg")
-        dmgDir.set(layout.buildDirectory.dir("compose/binaries/main-release/dmg"))
+        dmgDir.set(macosPackageBinaries.map { it.dir("main-release/dmg") })
         artifactDir.set(layout.buildDirectory.dir("compose/release-dmgs"))
         finalDmgName.set("RoosterTV-macOS-$macosDmgArchName-$desktopReleaseVersionName.dmg")
         defaultDmgName.set("RoosterTV-$desktopReleasePackageVersion.dmg")
