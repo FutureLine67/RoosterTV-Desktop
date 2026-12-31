@@ -8,6 +8,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.nuvio.app.connect.receiver.DesktopLanConnectIdentity
 import com.nuvio.app.connect.receiver.DesktopRokuLanEndpoint
+import com.nuvio.app.connect.receiver.identifyDesktopReverseReceiver
 import com.nuvio.app.connect.receiver.pairDesktopWithRoku
 import com.nuvio.app.connect.receiver.pairDesktopReverseAccount
 import com.nuvio.app.connect.receiver.requestDesktopRokuCommand
@@ -42,6 +43,7 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
     var pairing by remember { mutableStateOf<DesktopPairing?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var findAddress by remember { mutableStateOf<String?>(null) }
     var autoplaySession by remember(pairing, roku) { mutableStateOf<String?>(null) }
     DisposableEffect(roku) {
         val endpoint = roku
@@ -163,6 +165,61 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
         }
     }
     TextButton(onClick = { refresh() }, enabled = !searching) { Text("Refresh") }
+    if (!searching && receivers.isEmpty()) {
+        TextButton(onClick = { findAddress = "" }, enabled = !busy) { Text("Find by local address") }
+    }
+    findAddress?.let { address ->
+        AlertDialog(
+            onDismissRequest = { findAddress = null },
+            title = { Text("Find TV by local address") },
+            text = {
+                OutlinedTextField(address, { if (it.length <= 15) findAddress = it },
+                    label = { Text("TV local IP address") }, singleLine = true)
+            },
+            confirmButton = {
+                TextButton(enabled = address.isNotBlank() && !busy, onClick = {
+                    findAddress = null
+                    busy = true
+                    scope.launch {
+                        try {
+                            val (device, onAccount) = withContext(Dispatchers.IO) {
+                                val target = identifyDesktopReverseReceiver(address)
+                                val verified = when {
+                                    target.supportsRokuAccount -> DesktopLanAccount.rokuIdentity()
+                                        ?.let { runCatching { verifyDesktopRokuAccount(target, it) }.getOrDefault(false) } ?: false
+                                    target.supportsReverseAccount -> DesktopLanAccount.issue(DesktopLanConnectIdentity.value.publicKey)
+                                        ?.let { runCatching { verifyDesktopReverseAccount(target, it) }.getOrDefault(false) } ?: false
+                                    else -> false
+                                }
+                                target to verified
+                            }
+                            receivers = receivers.filterNot { it.endpoint == device.endpoint } + device
+                            accountDevices = accountDevices.filterNot { it.endpoint == device.endpoint }.toSet()
+                            if (onAccount) {
+                                accountDevices = accountDevices + device
+                                roku?.close()
+                                roku = null
+                                val (direct, reverse) = authenticateDevice(device)
+                                pairing = direct
+                                roku = reverse
+                                status = device.name
+                            } else {
+                                selected = device
+                                payload = ""
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            status = "Could not connect to RoosterTV at that local address."
+                        } finally {
+                            busy = false
+                        }
+                    }
+                }) { Text("Find TV") }
+            },
+            dismissButton = { TextButton(onClick = { findAddress = null }) { Text("Cancel") } },
+        )
+    }
     com.nuvio.app.connect.receiver.DesktopLanReceiverPreview()
     fun pairTv(target: DesktopLanReceiver?) {
         val qr = payload

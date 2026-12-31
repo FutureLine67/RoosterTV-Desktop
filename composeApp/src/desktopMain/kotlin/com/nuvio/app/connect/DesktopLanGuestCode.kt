@@ -20,17 +20,21 @@ internal fun readGuestPairingCode(input: String): DesktopGuestCode {
     }
     val data = Json.parseToJsonElement(code).jsonObject
     require(data.getValue("v").jsonPrimitive.int == 1)
-    val octets = data.getValue("host").jsonPrimitive.content.split('.')
-    require(octets.size == 4)
-    val address = InetAddress.getByAddress(octets.map {
-        require(it.length in 1..3 && it.all { c -> c in '0'..'9' })
-        it.toInt().also { n -> require(n in 0..255) }.toByte()
-    }.toByteArray())
+    val address = desktopLanIPv4(data.getValue("host").jsonPrimitive.content)
     val port = data.getValue("port").jsonPrimitive.int
     val pin = data.getValue("pin").jsonPrimitive.content
     val secret = data.getValue("secret").jsonPrimitive.content
     require(secret.length == 43)
     return DesktopGuestCode(address, port, pin, secret)
+}
+
+internal fun desktopLanIPv4(host: String): InetAddress {
+    val octets = host.split('.')
+    require(octets.size == 4)
+    return InetAddress.getByAddress(octets.map {
+        require(it.length in 1..3 && it.all { c -> c in '0'..'9' })
+        it.toInt().also { n -> require(n in 0..255) }.toByte()
+    }.toByteArray())
 }
 
 internal fun compactDesktopGuestCode(payload: String): String {
