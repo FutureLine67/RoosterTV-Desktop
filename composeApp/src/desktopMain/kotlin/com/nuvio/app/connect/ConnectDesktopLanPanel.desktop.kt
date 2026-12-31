@@ -39,6 +39,8 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
     var pairing by remember { mutableStateOf<DesktopPairing?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var addressPrompt by remember { mutableStateOf(false) }
+    var localAddress by remember { mutableStateOf("") }
     var autoplaySession by remember(pairing, roku) { mutableStateOf<String?>(null) }
     DisposableEffect(roku) {
         val endpoint = roku
@@ -95,6 +97,7 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
         }
     }
     TextButton(onClick = { refresh() }, enabled = !searching) { Text("Refresh") }
+    TextButton(onClick = { addressPrompt = true }, enabled = !busy) { Text("Find by local address") }
     com.nuvio.app.connect.receiver.DesktopLanReceiverPreview()
     fun pairTv(target: DesktopLanReceiver?) {
         val qr = payload
@@ -147,6 +150,35 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
             dismissButton = {
                 TextButton(enabled = !busy, onClick = { selected = null }) { Text("Cancel") }
             },
+        )
+    }
+    if (addressPrompt) {
+        AlertDialog(
+            onDismissRequest = { if (!busy) addressPrompt = false },
+            title = { Text("Find RoosterTV by local address") },
+            text = {
+                OutlinedTextField(
+                    value = localAddress,
+                    onValueChange = { if (it.length <= 128) localAddress = it },
+                    label = { Text("TV address (for example 192.168.4.37:47652)") }
+                )
+            },
+            confirmButton = {
+                TextButton(enabled = localAddress.isNotBlank() && !busy, onClick = {
+                    val raw = localAddress.trim().removePrefix("http://").removePrefix("https://").substringBefore('/')
+                    val host = raw.substringBeforeLast(':').ifBlank { raw }
+                    val port = raw.substringAfterLast(':', "47652").toIntOrNull() ?: 47652
+                    val address = runCatching { InetAddress.getByName(host) }.getOrNull()
+                    if (address != null && port in 1..65535) {
+                        selected = DesktopLanReceiver("RoosterTV at $host", java.net.InetSocketAddress(address, port), null, null)
+                        addressPrompt = false
+                        payload = ""
+                    } else {
+                        status = "Enter a valid local address and port."
+                    }
+                }) { Text("Find") }
+            },
+            dismissButton = { TextButton(onClick = { addressPrompt = false }) { Text("Cancel") } }
         )
     }
     if (selected == null) {
