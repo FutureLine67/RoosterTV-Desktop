@@ -27,6 +27,8 @@ private class DesktopPairing(
     val token: String? = null
 )
 
+private const val defaultRoosterTvConnectPort = 47652
+
 @Composable
 internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
     val scope = rememberCoroutineScope()
@@ -160,14 +162,14 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
                 OutlinedTextField(
                     value = localAddress,
                     onValueChange = { if (it.length <= 128) localAddress = it },
-                    label = { Text("TV address (for example 192.168.4.37:47652)") }
+                    label = { Text("TV address (port defaults to $defaultRoosterTvConnectPort)") }
                 )
             },
             confirmButton = {
                 TextButton(enabled = localAddress.isNotBlank() && !busy, onClick = {
                     val raw = localAddress.trim().removePrefix("http://").removePrefix("https://").substringBefore('/')
                     val host = raw.substringBeforeLast(':').ifBlank { raw }
-                    val port = raw.substringAfterLast(':', "47652").toIntOrNull() ?: 47652
+                    val port = raw.substringAfterLast(':', "").toIntOrNull() ?: defaultRoosterTvConnectPort
                     val address = runCatching { InetAddress.getByName(host) }.getOrNull()
                     if (address != null && port in 1..65535) {
                         selected = DesktopLanReceiver("RoosterTV at $host", java.net.InetSocketAddress(address, port), null, null)
