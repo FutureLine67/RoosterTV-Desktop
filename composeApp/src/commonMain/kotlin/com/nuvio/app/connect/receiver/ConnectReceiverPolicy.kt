@@ -3,7 +3,6 @@ package com.nuvio.app.connect.receiver
 /** Pure, testable rules for the Rooster TV Connect v1 receiver contract. */
 object ConnectReceiverPolicy {
     const val PROTOCOL_VERSION = 1
-    const val DEFAULT_BASE_URL = "https://api.roostertv.app/api/connect/v1"
     const val PLATFORM = "desktop"
     const val PRODUCT = "roostertv-desktop"
     const val EDITION = "full"
