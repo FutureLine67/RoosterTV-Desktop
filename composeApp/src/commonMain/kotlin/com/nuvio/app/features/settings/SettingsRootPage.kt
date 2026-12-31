@@ -4,7 +4,8 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.rounded.Groups
-import androidx.compose.material.icons.rounded.Cast
+import com.nuvio.app.core.ui.AppIconResource
+import com.nuvio.app.core.ui.appIconPainter
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -39,7 +40,7 @@ internal fun LazyListScope.settingsRootContent(
                             SettingsNavigationRow(
                                 title = active.name,
                                 description = "Edit your current profile",
-                                trailingContent = { ActiveProfileMiniAvatar(active, avatars, selected = false, size = 40) },
+                                leadingContent = { ActiveProfileMiniAvatar(active, avatars, selected = false, size = if (isTablet) 42 else 36) },
                                 isTablet = isTablet,
                                 onClick = { editing = true },
                             )
@@ -90,7 +91,7 @@ internal fun LazyListScope.settingsRootContent(
                         SettingsNavigationRow(
                             title = "Rooster TV Connect",
                             description = "Play on another screen, control a TV, or receive playback on this desktop",
-                            icon = Icons.Rounded.Cast,
+                            iconPainter = appIconPainter(AppIconResource.RoosterConnect),
                             isTablet = isTablet,
                             onClick = { com.nuvio.app.connect.ConnectRuntime.openConnectSheet() },
                         )

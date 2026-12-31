@@ -135,6 +135,8 @@ interface ConnectPlayerControls {
     val sessionId: String
     val itemId: String
     fun localLanPlaybackStarted(): Boolean = false
+    fun localLanDurationMs(): Long = 0
+    fun setLocalLanAutoplay(enabled: Boolean): Boolean = false
     fun setPaused(paused: Boolean): Boolean
     fun seekTo(positionMs: Long): Boolean
     fun setAudioTrack(trackId: String): Boolean

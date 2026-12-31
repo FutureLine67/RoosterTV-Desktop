@@ -1,5 +1,6 @@
 package com.nuvio.app.connect
 
+import com.nuvio.app.isDesktop
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -276,7 +277,11 @@ fun ConnectOverlayHost(modifier: Modifier = Modifier, showButton: Boolean = true
                         modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(20.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                    ConnectDesktopLanPanel(controller)
+                    if (isDesktop) {
+                        ConnectDesktopLanPanel(controller)
+                        com.nuvio.app.connect.receiver.NativeReceiverPanel()
+                        return@Column
+                    }
                     if (ui.busy) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             CircularProgressIndicator(modifier = Modifier.width(20.dp).height(20.dp))

@@ -12,6 +12,7 @@ import com.nuvio.app.connect.DesktopLanAccount
 import com.nuvio.app.connect.advertiseDesktopLanReceiver
 import com.nuvio.app.connect.desktopLanAddresses
 import com.nuvio.app.connect.compactDesktopGuestCode
+import com.nuvio.app.core.storage.DesktopStorage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
@@ -41,6 +42,9 @@ internal fun DesktopLanReceiverPreview() {
             TextButton(onClick = { DesktopLanPreviewRuntime.start(address) }) { Text("Receive on ${address.hostAddress}") }
         }
     } else {
+        TextButton(onClick = DesktopLanPreviewRuntime::newGuestCode, enabled = DesktopLanPreviewRuntime.canPair) {
+            Text(if (DesktopLanPreviewRuntime.payload == null) "Show guest code" else "New guest code")
+        }
         TextButton(onClick = DesktopLanPreviewRuntime::stop) { Text("Stop local receiver") }
     }
     DesktopLanPreviewRuntime.payload?.let { code ->
@@ -53,9 +57,13 @@ internal fun DesktopLanReceiverPreview() {
     DesktopLanPreviewRuntime.error?.let { Text(it) }
 }
 
-private object DesktopLanPreviewRuntime {
+internal object DesktopLanPreviewRuntime {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val preferences by lazy { DesktopStorage.store("local_connect_receiver") }
     private var listener: Job? = null
+    private var codeExpiry: Job? = null
+    private var issueGuestCode by mutableStateOf<(() -> String)?>(null)
+    val canPair get() = issueGuestCode != null
     var running by mutableStateOf(false)
         private set
     var payload by mutableStateOf<String?>(null)
@@ -63,9 +71,37 @@ private object DesktopLanPreviewRuntime {
     var error by mutableStateOf<String?>(null)
         private set
 
-    fun stop() { listener?.cancel() }
+    suspend fun startIfEnabled() {
+        val address = withContext(Dispatchers.IO) {
+            if (preferences.getBoolean("enabled") == false) null
+            else desktopLanAddresses().firstOrNull()
+        }
+        address?.let(::startListener)
+    }
+
+    fun stop() {
+        preferences.putBoolean("enabled", false)
+        shutdown()
+    }
+
+    fun shutdown() { listener?.cancel() }
+
+    fun newGuestCode() {
+        val issue = issueGuestCode ?: return
+        codeExpiry?.cancel()
+        payload = issue()
+        codeExpiry = scope.launch {
+            delay(120_000)
+            payload = null
+        }
+    }
 
     fun start(address: Inet4Address) {
+        preferences.putBoolean("enabled", true)
+        startListener(address)
+    }
+
+    private fun startListener(address: Inet4Address) {
         if (running) return
         running = true
         error = null
@@ -74,10 +110,6 @@ private object DesktopLanPreviewRuntime {
 
     private suspend fun receive(address: Inet4Address) = kotlinx.coroutines.coroutineScope {
         val pairing = DesktopLanConnectPairing()
-        val expiry = launch {
-            delay(120_000)
-            payload = null
-        }
         var advertisement: Job? = null
         var accountIdentity: DesktopLanAccount.Identity? = null
         try {
@@ -95,7 +127,7 @@ private object DesktopLanPreviewRuntime {
                     }
                 }
                 withContext(Dispatchers.Main.immediate) {
-                    payload = pairing.issue(address, identity.publicKeyPin)
+                    issueGuestCode = { pairing.issue(address, identity.publicKeyPin) }
                 }
             }, pairing::authenticate, pairing::isAuthorized, { type, body ->
                 withContext(Dispatchers.Main.immediate) {
@@ -107,6 +139,8 @@ private object DesktopLanPreviewRuntime {
                             put("itemId", controls.itemId)
                             put("state", if (playback.playing) "playing" else "paused")
                             put("positionMs", playback.positionMs)
+                            put("durationMs", controls.localLanDurationMs())
+                            put("live", playback.content.kind == "live")
                             put("firstFrame", controls.localLanPlaybackStarted())
                         })
                     } else if (type == "openItem" && !ConnectReceiverRuntime.state.value.guestGate &&
@@ -120,6 +154,14 @@ private object DesktopLanPreviewRuntime {
                             type == "setPaused" -> {
                                 val paused = body["paused"]?.jsonPrimitive?.booleanOrNull
                                 if (paused != null && controls.setPaused(paused)) "applied" else "rejected"
+                            }
+                            type == "seekTo" -> {
+                                val target = body["positionMs"]?.jsonPrimitive?.longOrNull
+                                if (playback.content?.kind != "live" && target != null && target >= 0 && controls.seekTo(target)) "applied" else "rejected"
+                            }
+                            type == "stop" -> if (controls.stop()) "applied" else "rejected"
+                            type == "armNext" || type == "cancelNext" -> {
+                                if (controls.setLocalLanAutoplay(type == "armNext")) "applied" else "unsupported_command"
                             }
                             else -> "unsupported_command"
                         }
@@ -137,7 +179,9 @@ private object DesktopLanPreviewRuntime {
             error = "The local Desktop receiver could not start."
         } finally {
             advertisement?.cancel()
-            expiry.cancel()
+            codeExpiry?.cancel()
+            codeExpiry = null
+            issueGuestCode = null
             pairing.revokeAll()
             payload = null
             running = false

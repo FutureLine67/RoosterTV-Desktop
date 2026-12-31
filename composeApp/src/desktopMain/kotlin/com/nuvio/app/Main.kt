@@ -309,6 +309,12 @@ fun main(args: Array<String>) {
             }
 
             if (smokePlayerUrl == null) {
+                LaunchedEffect(Unit) {
+                    com.nuvio.app.connect.receiver.DesktopLanPreviewRuntime.startIfEnabled()
+                }
+                DisposableEffect(Unit) {
+                    onDispose { com.nuvio.app.connect.receiver.DesktopLanPreviewRuntime.shutdown() }
+                }
                 ClickableHandCursor(window)
                 Box(
                     modifier = Modifier

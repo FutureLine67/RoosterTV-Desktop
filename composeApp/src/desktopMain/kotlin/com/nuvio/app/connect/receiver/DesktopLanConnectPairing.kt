@@ -21,8 +21,7 @@ internal class DesktopLanConnectPairing {
     @Synchronized
     fun issue(address: InetAddress, pin: String): String {
         val secret = token()
-        challenge = digest(secret)
-        issuedAt = System.nanoTime()
+        expect(secret)
         return buildJsonObject {
             put("v", 1)
             put("host", address.hostAddress)
@@ -30,6 +29,13 @@ internal class DesktopLanConnectPairing {
             put("pin", pin)
             put("secret", secret)
         }.toString()
+    }
+
+    @Synchronized
+    fun expect(secret: String) {
+        require(secret.length == 43)
+        challenge = digest(secret)
+        issuedAt = System.nanoTime()
     }
 
     @Synchronized
@@ -44,13 +50,7 @@ internal class DesktopLanConnectPairing {
                 }
                 if (!matches(pending, secret) || controllers.size >= 16) return null
                 challenge = null
-                val id = UUID.randomUUID().toString()
-                val token = token()
-                controllers[id] = digest(token)
-                buildJsonObject {
-                    put("controllerId", id)
-                    put("token", token)
-                }
+                issueVerified()
             }
             "authenticate" -> {
                 val id = body["controllerId"]?.jsonPrimitive?.contentOrNull ?: return null
@@ -60,6 +60,18 @@ internal class DesktopLanConnectPairing {
                 buildJsonObject { put("controllerId", id) }
             }
             else -> null
+        }
+    }
+
+    @Synchronized
+    fun issueVerified(): JsonObject? {
+        if (controllers.size >= 16) return null
+        val id = UUID.randomUUID().toString()
+        val token = token()
+        controllers[id] = digest(token)
+        return buildJsonObject {
+            put("controllerId", id)
+            put("token", token)
         }
     }
 

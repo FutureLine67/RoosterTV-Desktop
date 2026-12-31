@@ -35,7 +35,9 @@ internal suspend fun listenForDesktopLanConnect(
     command: suspend (type: String, body: JsonObject) -> JsonObject,
     disconnected: suspend (controllerId: String) -> Unit,
     port: Int = 47652,
-    accountIdentity: suspend () -> DesktopLanAccount.Identity? = { null }
+    accountIdentity: suspend () -> DesktopLanAccount.Identity? = { null },
+    isAccountCurrent: (DesktopLanAccount.Identity) -> Boolean = DesktopLanAccount.Identity::isCurrent,
+    verifyAccountCredential: (String) -> DesktopLanAccount.Credential = DesktopLanAccount::verify,
 ) = withContext(Dispatchers.IO) {
     val random = SecureRandom()
     require(localAddress.isSiteLocalAddress || localAddress.isLinkLocalAddress)
@@ -64,7 +66,7 @@ internal suspend fun listenForDesktopLanConnect(
                     var sequence = 1L
                     val authorized: () -> Boolean
                     if (type == "accountIdentity") {
-                        val identity = accountIdentity()?.takeIf { it.isCurrent() } ?: continue
+                        val identity = accountIdentity()?.takeIf(isAccountCurrent) ?: continue
                         val nonce = ByteArray(32).also(random::nextBytes)
                         writeDesktopLanReply(output, request, 1, "result", buildJsonObject {
                             put("credential", identity.token)
@@ -75,12 +77,12 @@ internal suspend fun listenForDesktopLanConnect(
                         if (frame["type"]?.jsonPrimitive?.content != "authenticateAccount") continue
                         val proof = frame["body"] as? JsonObject ?: continue
                         val token = proof["credential"]?.jsonPrimitive?.content ?: continue
-                        val peer = DesktopLanAccount.verify(token)
+                        val peer = verifyAccountCredential(token)
                         val signature = proof["proof"]?.jsonPrimitive?.content ?: continue
                         if (peer.subject != identity.credential.subject ||
                             !DesktopLanAccount.verifySignature(peer.key, DesktopLanAccount.decode(signature),
                                 DesktopLanAccount.transcript(nonce, identity.credential.key))) continue
-                        authorized = { identity.isCurrent() && peer.expiry > DesktopLanAccount.now() }
+                        authorized = { isAccountCurrent(identity) && peer.expiry > DesktopLanAccount.now() }
                         if (!authorized()) continue
                         controller = peer.subject
                         sequence = 2L
