@@ -8,6 +8,7 @@ import javax.jmdns.JmDNS
 import javax.jmdns.ServiceInfo
 
 private const val connectService = "_roostertv-connect._tcp.local."
+private const val discoveryTimeoutMs = 5_000L
 
 internal data class DesktopLanReceiver(val name: String, val endpoint: InetSocketAddress, val pin: String?, val transport: String?)
 
@@ -23,7 +24,10 @@ internal fun discoverDesktopLanReceivers(): List<DesktopLanReceiver> =
     desktopLanAddresses().flatMap { address ->
         runCatching {
             JmDNS.create(address).use { discovery ->
-                discovery.list(connectService, 1_500)
+                // Android TV's NSD registration can take a few seconds to cross
+                // the Wi-Fi multicast boundary. Keep the existing mDNS path but
+                // allow the full response window before declaring the network empty.
+                discovery.list(connectService, discoveryTimeoutMs)
                     .filter { it.port in 1..65535 && it.getPropertyString("v") == "1" }
                     .flatMap { service ->
                         service.inet4Addresses.filter { it.isSiteLocalAddress || it.isLinkLocalAddress }
