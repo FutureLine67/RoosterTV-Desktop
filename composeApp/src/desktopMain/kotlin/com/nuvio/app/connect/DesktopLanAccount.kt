@@ -38,6 +38,9 @@ internal object DesktopLanAccount {
     }
 
     data class Credential(val subject: String, val key: ECPublicKey, val expiry: Long)
+    fun signedInUserId(): String? =
+        (AuthRepository.state.value as? AuthState.Authenticated)?.takeUnless { it.isAnonymous }?.userId
+
     data class Identity(val token: String, val credential: Credential, val userId: String) {
         fun isCurrent(): Boolean {
             val auth = AuthRepository.state.value as? AuthState.Authenticated ?: return false

@@ -126,7 +126,10 @@ internal class DesktopRokuLanEndpoint(
         }
     }
 
+    private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
+
     override fun close() {
+        if (!closed.compareAndSet(false, true)) return
         server.stop(0)
         executor.shutdownNow()
         pairing.revokeAll()

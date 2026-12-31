@@ -40,11 +40,12 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
     var selected by remember { mutableStateOf<DesktopLanReceiver?>(null) }
     var searching by remember { mutableStateOf(false) }
     var roku by remember { mutableStateOf<DesktopRokuLanEndpoint?>(null) }
+    var reverseAccount by remember { mutableStateOf<Pair<DesktopLanReceiver, String>?>(null) }
     var pairing by remember { mutableStateOf<DesktopPairing?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var findAddress by remember { mutableStateOf<String?>(null) }
-    var autoplaySession by remember(pairing, roku) { mutableStateOf<String?>(null) }
+    var autoplaySession by remember(pairing, reverseAccount ?: roku) { mutableStateOf<String?>(null) }
     DisposableEffect(roku) {
         val endpoint = roku
         onDispose { endpoint?.close() }
@@ -68,14 +69,34 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
         candidate to null
     }
 
+    suspend fun currentReverseEndpoint(): DesktopRokuLanEndpoint? {
+        val current = roku ?: return null
+        val account = reverseAccount
+        if (account != null) check(DesktopLanAccount.signedInUserId() == account.second)
+        if (current.isConnected()) return current
+        val (device, userId) = checkNotNull(account) { "Enter the TV's guest code again to reconnect." }
+        current.close()
+        val replacement = checkNotNull(authenticateDevice(device).second)
+        if (DesktopLanAccount.signedInUserId() != userId) {
+            replacement.close()
+            error("The signed-in account changed.")
+        }
+        roku = replacement
+        return replacement
+    }
+
     fun refresh() {
         if (searching || busy) return
         searching = true
-        val tryAutomaticConnection = pairing == null && roku?.isConnected() != true
-        if (roku?.isConnected() == false) {
+        val accountUserId = DesktopLanAccount.signedInUserId()
+        if (reverseAccount?.second?.let { it != accountUserId } == true ||
+            (reverseAccount == null && roku?.isConnected() == false)
+        ) {
             roku?.close()
             roku = null
+            reverseAccount = null
         }
+        val tryAutomaticConnection = pairing == null && roku == null && accountUserId != null
         scope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
@@ -103,7 +124,7 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
                     }.toSet()
                     val automatic = if (!tryAutomaticConnection) null else own.firstNotNullOfOrNull { device ->
                         try {
-                            authenticateDevice(device, local, rokuProof)
+                            device to authenticateDevice(device, local, rokuProof)
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (_: Exception) {
@@ -114,8 +135,12 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
                 }
                 receivers = result.first
                 accountDevices = result.second
-                result.third?.let { (direct, reverse) ->
-                    if (!busy && pairing == null && roku == null) {
+                result.third?.let { (device, connection) ->
+                    val (direct, reverse) = connection
+                    if (!busy && pairing == null && roku == null &&
+                        accountUserId != null && DesktopLanAccount.signedInUserId() == accountUserId
+                    ) {
+                        reverseAccount = reverse?.let { device to accountUserId }
                         pairing = direct
                         roku = reverse
                     } else {
@@ -142,7 +167,13 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
                             roku?.close()
                             roku = null
                         }
+                        val userId = checkNotNull(DesktopLanAccount.signedInUserId())
                         val (direct, reverse) = authenticateDevice(device)
+                        if (DesktopLanAccount.signedInUserId() != userId) {
+                            reverse?.close()
+                            error("The signed-in account changed.")
+                        }
+                        reverseAccount = reverse?.let { device to userId }
                         roku = reverse
                         pairing = direct
                         status = device.name
@@ -199,7 +230,13 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
                                 accountDevices = accountDevices + device
                                 roku?.close()
                                 roku = null
+                                val userId = checkNotNull(DesktopLanAccount.signedInUserId())
                                 val (direct, reverse) = authenticateDevice(device)
+                                if (DesktopLanAccount.signedInUserId() != userId) {
+                                    reverse?.close()
+                                    error("The signed-in account changed.")
+                                }
+                                reverseAccount = reverse?.let { device to userId }
                                 pairing = direct
                                 roku = reverse
                                 status = device.name
@@ -247,6 +284,7 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
                     }
                     roku = null
                 }
+                reverseAccount = null
                 selected = null
                 status = "TV paired for this Connect window."
             } catch (cancelled: CancellationException) {
@@ -281,11 +319,11 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
     }
     fun sendToTv(togglePlayback: Boolean) {
         val saved = pairing
-        val pairedRoku = roku
-        if (saved == null && pairedRoku == null) return
+        if (saved == null && roku == null) return
         busy = true
         scope.launch {
             try {
+                val pairedRoku = currentReverseEndpoint()
                 status = withContext(Dispatchers.IO) {
                     withDesktopRemote(saved, pairedRoku) { command ->
                         val current = command("state", buildJsonObject {}).get("current") as? JsonObject
@@ -321,10 +359,10 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
     TextButton(enabled = (pairing != null || roku != null) && !busy, onClick = { sendToTv(true) }) { Text("Play or pause TV") }
     fun sendStream(autoplay: Boolean) {
         val saved = pairing
-        val pairedRoku = roku
         busy = true
         scope.launch {
             try {
+                val pairedRoku = currentReverseEndpoint()
                 var armed: String? = null
                 controller.handoffCurrentStreamLocally { playback, source ->
                     armed = withContext(Dispatchers.IO) {
@@ -352,10 +390,10 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
     autoplaySession?.let { armed ->
         TextButton(enabled = canSend, onClick = {
             val saved = pairing
-            val pairedRoku = roku
             busy = true
             scope.launch {
                 try {
+                    val pairedRoku = currentReverseEndpoint()
                     val reply = withContext(Dispatchers.IO) {
                         withDesktopRemote(saved, pairedRoku) { command ->
                             val current = command("state", buildJsonObject {})["current"] as? JsonObject
