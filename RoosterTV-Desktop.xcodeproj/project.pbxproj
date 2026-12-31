@@ -1,0 +1,87 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+		1A35CD260000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			buildConfigurationList = 1A35CD260000000000000004 /* Project configuration list */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			knownRegions = (en, Base);
+			mainGroup = 1A35CD260000000000000002;
+			productRefGroup = 1A35CD260000000000000009 /* Products */;
+			targets = (1A35CD260000000000000003 /* RoosterTV Desktop */);
+		};
+		1A35CD260000000000000002 = {
+			isa = PBXGroup;
+			children = (1A35CD260000000000000009 /* Products */);
+			sourceTree = "<group>";
+		};
+		1A35CD260000000000000003 /* RoosterTV Desktop */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 1A35CD260000000000000005 /* Target configuration list */;
+			buildPhases = (1A35CD260000000000000008 /* Build macOS disk image */);
+			dependencies = ();
+			name = "RoosterTV Desktop";
+			productName = RoosterTV;
+			productReference = 1A35CD26000000000000000A /* RoosterTV.app */;
+			productType = "com.apple.product-type.application";
+		};
+		1A35CD260000000000000004 /* Project configuration list */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (1A35CD260000000000000006 /* Release */);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		1A35CD260000000000000005 /* Target configuration list */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (1A35CD260000000000000007 /* Release */);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		1A35CD260000000000000006 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				SDKROOT = macosx;
+			};
+			name = Release;
+		};
+		1A35CD260000000000000007 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = NO;
+				CONFIGURATION_BUILD_DIR = "$(BUILD_DIR)/RoosterTV/main-release/app";
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				PRODUCT_BUNDLE_IDENTIFIER = cc.nolanslab.roostertv.desktop;
+				PRODUCT_NAME = RoosterTV;
+			};
+			name = Release;
+		};
+		1A35CD260000000000000008 /* Build macOS disk image */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			name = "Build macOS disk image";
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "set -euo pipefail\nexport PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\"\ncd \"$SRCROOT\"\nexec /bin/bash ./gradlew :composeApp:packageReleaseDmg --no-configuration-cache --console=plain -Pcompose.desktop.packaging.checkJdkVendor=false \"-Pnuvio.macos.arch=$(uname -m)\" \"-Pnuvio.macos.packageOutputDir=$BUILD_DIR/RoosterTV\"\n";
+		};
+		1A35CD260000000000000009 /* Products */ = {
+			isa = PBXGroup;
+			children = (1A35CD26000000000000000A /* RoosterTV.app */);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		1A35CD26000000000000000A /* RoosterTV.app */ = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.application;
+			includeInIndex = 0;
+			path = RoosterTV.app;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+	};
+	rootObject = 1A35CD260000000000000001 /* Project object */;
+}
