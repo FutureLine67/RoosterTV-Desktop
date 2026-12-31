@@ -9,7 +9,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.nuvio.app.connect.receiver.DesktopLanConnectIdentity
 import com.nuvio.app.connect.receiver.DesktopRokuLanEndpoint
 import com.nuvio.app.connect.receiver.pairDesktopWithRoku
+import com.nuvio.app.connect.receiver.pairDesktopReverseAccount
 import com.nuvio.app.connect.receiver.requestDesktopRokuCommand
+import com.nuvio.app.connect.receiver.verifyDesktopReverseAccount
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -44,10 +46,28 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
         val endpoint = roku
         onDispose { endpoint?.close() }
     }
+    suspend fun authenticateDevice(
+        device: DesktopLanReceiver, issued: DesktopLanAccount.Identity? = null,
+    ): Pair<DesktopPairing?, DesktopRokuLanEndpoint?> = withContext(Dispatchers.IO) {
+        if (device.supportsReverseAccount) {
+            val account = issued ?: requireNotNull(DesktopLanAccount.issue(DesktopLanConnectIdentity.value.publicKey))
+            return@withContext null to pairDesktopReverseAccount(device, account)
+        }
+        val candidate = DesktopPairing(device.endpoint.address, device.endpoint.port, requireNotNull(device.pin))
+        DesktopLanConnectClient.connect(candidate.address, candidate.port, candidate.pin).use { client ->
+            authenticateDesktopReceiver(client, candidate, issued)
+        }
+        candidate to null
+    }
+
     fun refresh() {
         if (searching || busy) return
         searching = true
         val tryAutomaticConnection = pairing == null && roku?.isConnected() != true
+        if (roku?.isConnected() == false) {
+            roku?.close()
+            roku = null
+        }
         scope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
@@ -55,20 +75,20 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
                     val devices = discoverDesktopLanReceivers().filterNot { it.pin == identity.publicKeyPin }
                     val local = runCatching { DesktopLanAccount.issue(identity.publicKey) }.getOrNull()
                     val own = if (local == null) emptySet() else devices.filter { device ->
-                        val pin = device.pin ?: return@filter false
                         runCatching {
-                            DesktopLanConnectClient.connect(device.endpoint.address, device.endpoint.port, pin).use { client ->
-                                checkDesktopAccountReceiver(client, pin, local)
+                            if (device.supportsReverseAccount) {
+                                require(verifyDesktopReverseAccount(device, local))
+                            } else {
+                                val pin = requireNotNull(device.pin)
+                                DesktopLanConnectClient.connect(device.endpoint.address, device.endpoint.port, pin).use { client ->
+                                    checkDesktopAccountReceiver(client, pin, local)
+                                }
                             }
                         }.isSuccess
                     }.toSet()
                     val automatic = if (local == null || !tryAutomaticConnection) null else own.firstNotNullOfOrNull { device ->
-                        val candidate = DesktopPairing(device.endpoint.address, device.endpoint.port, requireNotNull(device.pin))
                         try {
-                            DesktopLanConnectClient.connect(candidate.address, candidate.port, candidate.pin).use { client ->
-                                authenticateDesktopReceiver(client, candidate, local)
-                            }
-                            candidate
+                            authenticateDevice(device, local)
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (_: Exception) {
@@ -79,8 +99,14 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
                 }
                 receivers = result.first
                 accountDevices = result.second
-                if (!busy && roku?.isConnected() == false) roku = null
-                if (!busy && pairing == null && roku == null) pairing = result.third
+                result.third?.let { (direct, reverse) ->
+                    if (!busy && pairing == null && roku == null) {
+                        pairing = direct
+                        roku = reverse
+                    } else {
+                        reverse?.close()
+                    }
+                }
             } finally {
                 searching = false
             }
@@ -94,17 +120,16 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
         Text("On your account")
         accountDevices.forEach { device ->
             TextButton(onClick = {
-                val candidate = DesktopPairing(device.endpoint.address, device.endpoint.port, requireNotNull(device.pin))
                 busy = true
                 scope.launch {
                     try {
-                        withContext(Dispatchers.IO) {
-                            DesktopLanConnectClient.connect(candidate.address, candidate.port, candidate.pin).use { client ->
-                                authenticateDesktopReceiver(client, candidate)
-                            }
+                        if (device.supportsReverseAccount) {
+                            roku?.close()
+                            roku = null
                         }
-                        roku = null
-                        pairing = candidate
+                        val (direct, reverse) = authenticateDevice(device)
+                        roku = reverse
+                        pairing = direct
                         status = device.name
                     } catch (cancelled: CancellationException) {
                         throw cancelled

@@ -1,0 +1,130 @@
+package com.nuvio.app.connect.receiver
+
+import com.nuvio.app.connect.DesktopLanAccount
+import com.nuvio.app.connect.DesktopLanReceiver
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import java.net.DatagramSocket
+import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.Proxy
+import java.net.URI
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.security.Signature
+import java.util.Base64
+
+internal fun verifyDesktopReverseAccount(device: DesktopLanReceiver, local: DesktopLanAccount.Identity): Boolean {
+    val offer = reverseOffer(device, local, reverseNonce())
+    return offer.verify(reverseRequest(device, "account-probe", offer.body))
+}
+
+internal suspend fun pairDesktopReverseAccount(
+    device: DesktopLanReceiver, local: DesktopLanAccount.Identity,
+): DesktopRokuLanEndpoint = withContext(Dispatchers.IO) {
+    val address = DatagramSocket().use { socket ->
+        socket.connect(device.endpoint)
+        socket.localAddress
+    }
+    require(address is Inet4Address && (address.isSiteLocalAddress || address.isLinkLocalAddress))
+    val endpoint = DesktopRokuLanEndpoint(address)
+    var accepted = false
+    try {
+        val clientNonce = reverseNonce()
+        val ticket = Base64.getEncoder().encodeToString(buildJsonObject {
+            put("v", 1)
+            put("host", address.hostAddress)
+            put("port", endpoint.port)
+            put("nonce", clientNonce)
+            put("certificate", endpoint.certificatePem)
+        }.toString().encodeToByteArray())
+        val offer = reverseOffer(device, local, clientNonce, ticket)
+        endpoint.expectAccountPairing(offer.verify)
+        reverseRequest(device, "account-open", offer.body)
+        withTimeout(10_000) {
+            while (!endpoint.isConnected()) delay(150)
+        }
+        accepted = true
+        endpoint
+    } finally {
+        if (!accepted) endpoint.close()
+    }
+}
+
+private data class ReverseOffer(val body: JsonObject, val verify: (JsonObject) -> Boolean)
+
+private fun reverseNonce() = DesktopLanAccount.encode(ByteArray(32).also(SecureRandom()::nextBytes))
+
+private fun reverseOffer(
+    device: DesktopLanReceiver, local: DesktopLanAccount.Identity, clientNonce: String, ticket: String? = null,
+): ReverseOffer {
+    val nonce = reverseRequest(device, "account-challenge").getValue("nonce").jsonPrimitive.content
+    require(DesktopLanAccount.decode(nonce).size == 32 && local.isCurrent())
+    val host = requireNotNull(device.endpoint.address.hostAddress)
+    fun fingerprint(text: String) = DesktopLanAccount.encode(
+        MessageDigest.getInstance("SHA-256").digest(text.encodeToByteArray())
+    )
+    fun transcript(role: String, token: String): ByteArray {
+        val fields = listOf("roostertv-reverse-account-v1", role, host, nonce, clientNonce, fingerprint(token))
+        return (if (ticket == null) fields else fields + fingerprint(ticket)).joinToString(".").encodeToByteArray()
+    }
+    val proof = Signature.getInstance("SHA256withECDSA").run {
+        initSign(DesktopLanConnectIdentity.value.privateKey)
+        update(transcript("controller", local.token))
+        sign()
+    }
+    val payload = buildJsonObject {
+        put("nonce", nonce)
+        put("clientNonce", clientNonce)
+        put("credential", local.token)
+        put("proof", DesktopLanAccount.encode(proof))
+        if (ticket != null) put("ticket", ticket)
+    }
+    return ReverseOffer(payload) { reply ->
+        val token = reply.getValue("credential").jsonPrimitive.content
+        val remote = DesktopLanAccount.verify(token)
+        val text = reply.getValue("proof").jsonPrimitive.content
+        text.length <= 100 && remote.subject == local.credential.subject && local.isCurrent() &&
+            Signature.getInstance("SHA256withECDSA").run {
+                initVerify(remote.key)
+                update(transcript("receiver", token))
+                verify(DesktopLanAccount.decode(text))
+            }
+    }
+}
+
+private fun reverseRequest(device: DesktopLanReceiver, path: String, body: JsonObject? = null): JsonObject {
+    val host = device.endpoint.address
+    require(device.supportsReverseAccount && device.transport == "roku-https-poll" && device.endpoint.port == 47654)
+    require(host is Inet4Address && (host.isSiteLocalAddress || host.isLinkLocalAddress))
+    val connection = URI("http://${host.hostAddress}:47654/lan-connect/$path")
+        .toURL().openConnection(Proxy.NO_PROXY) as HttpURLConnection
+    try {
+        connection.connectTimeout = 3_000
+        connection.readTimeout = 3_000
+        connection.instanceFollowRedirects = false
+        if (body != null) {
+            val bytes = body.toString().encodeToByteArray()
+            connection.requestMethod = "POST"
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", "application/json")
+            connection.setFixedLengthStreamingMode(bytes.size)
+            connection.outputStream.use { it.write(bytes) }
+        }
+        require(connection.responseCode == 200)
+        val length = connection.contentLength
+        require(length in 1..4096)
+        val bytes = connection.inputStream.use { it.readNBytes(length) }
+        require(bytes.size == length)
+        return Json.parseToJsonElement(bytes.decodeToString(throwOnInvalidSequence = true)) as JsonObject
+    } finally {
+        connection.disconnect()
+    }
+}
