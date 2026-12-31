@@ -12,6 +12,7 @@ import com.nuvio.app.connect.receiver.pairDesktopWithRoku
 import com.nuvio.app.connect.receiver.pairDesktopReverseAccount
 import com.nuvio.app.connect.receiver.requestDesktopRokuCommand
 import com.nuvio.app.connect.receiver.verifyDesktopReverseAccount
+import com.nuvio.app.connect.receiver.verifyDesktopRokuAccount
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -48,7 +49,12 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
     }
     suspend fun authenticateDevice(
         device: DesktopLanReceiver, issued: DesktopLanAccount.Identity? = null,
+        rokuProof: DesktopLanAccount.RokuIdentity? = null,
     ): Pair<DesktopPairing?, DesktopRokuLanEndpoint?> = withContext(Dispatchers.IO) {
+        if (device.supportsRokuAccount) {
+            val account = rokuProof ?: requireNotNull(DesktopLanAccount.rokuIdentity())
+            return@withContext null to pairDesktopReverseAccount(device, roku = account)
+        }
         if (device.supportsReverseAccount) {
             val account = issued ?: requireNotNull(DesktopLanAccount.issue(DesktopLanConnectIdentity.value.publicKey))
             return@withContext null to pairDesktopReverseAccount(device, account)
@@ -73,22 +79,29 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
                 val result = withContext(Dispatchers.IO) {
                     val identity = DesktopLanConnectIdentity.value
                     val devices = discoverDesktopLanReceivers().filterNot { it.pin == identity.publicKeyPin }
-                    val local = runCatching { DesktopLanAccount.issue(identity.publicKey) }.getOrNull()
-                    val own = if (local == null) emptySet() else devices.filter { device ->
+                    val local = if (devices.any { it.pin != null || it.supportsReverseAccount }) {
+                        runCatching { DesktopLanAccount.issue(identity.publicKey) }.getOrNull()
+                    } else null
+                    val rokuProof = if (devices.any { it.supportsRokuAccount }) {
+                        runCatching { DesktopLanAccount.rokuIdentity() }.getOrNull()
+                    } else null
+                    val own = devices.filter { device ->
                         runCatching {
-                            if (device.supportsReverseAccount) {
-                                require(verifyDesktopReverseAccount(device, local))
+                            if (device.supportsRokuAccount) {
+                                require(verifyDesktopRokuAccount(device, requireNotNull(rokuProof)))
+                            } else if (device.supportsReverseAccount) {
+                                require(verifyDesktopReverseAccount(device, requireNotNull(local)))
                             } else {
                                 val pin = requireNotNull(device.pin)
                                 DesktopLanConnectClient.connect(device.endpoint.address, device.endpoint.port, pin).use { client ->
-                                    checkDesktopAccountReceiver(client, pin, local)
+                                    checkDesktopAccountReceiver(client, pin, requireNotNull(local))
                                 }
                             }
                         }.isSuccess
                     }.toSet()
-                    val automatic = if (local == null || !tryAutomaticConnection) null else own.firstNotNullOfOrNull { device ->
+                    val automatic = if (!tryAutomaticConnection) null else own.firstNotNullOfOrNull { device ->
                         try {
-                            authenticateDevice(device, local)
+                            authenticateDevice(device, local, rokuProof)
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (_: Exception) {
@@ -123,7 +136,7 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
                 busy = true
                 scope.launch {
                     try {
-                        if (device.supportsReverseAccount) {
+                        if (device.supportsReverseAccount || device.supportsRokuAccount) {
                             roku?.close()
                             roku = null
                         }

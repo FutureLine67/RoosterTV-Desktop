@@ -15,6 +15,7 @@ internal data class DesktopLanReceiver(
     val pin: String?,
     val transport: String?,
     val supportsReverseAccount: Boolean = false,
+    val supportsRokuAccount: Boolean = false,
 )
 
 internal fun desktopLanAddresses(): List<Inet4Address> =
@@ -34,7 +35,8 @@ internal fun discoverDesktopLanReceivers(): List<DesktopLanReceiver> =
                     .flatMap { service ->
                         service.inet4Addresses.filter { it.isSiteLocalAddress || it.isLinkLocalAddress }
                             .map { DesktopLanReceiver(service.name, InetSocketAddress(it, service.port), service.getPropertyString("pin"),
-                                service.getPropertyString("transport"), service.getPropertyString("account") == "reverse-v1") }
+                                service.getPropertyString("transport"), service.getPropertyString("account") == "reverse-v1",
+                                service.getPropertyString("account") == "roku-proof-v1") }
                     }
             }
         }.getOrDefault(emptyList())
