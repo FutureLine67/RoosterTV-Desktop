@@ -94,10 +94,27 @@ internal actual fun ConnectDesktopLanPanel(controller: ConnectController) {
         Text("On your account")
         accountDevices.forEach { device ->
             TextButton(onClick = {
-                roku = null
-                pairing = DesktopPairing(device.endpoint.address, device.endpoint.port, requireNotNull(device.pin))
-                status = device.name
-            }, enabled = !busy) { Text(device.name) }
+                val candidate = DesktopPairing(device.endpoint.address, device.endpoint.port, requireNotNull(device.pin))
+                busy = true
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            DesktopLanConnectClient.connect(candidate.address, candidate.port, candidate.pin).use { client ->
+                                authenticateDesktopReceiver(client, candidate)
+                            }
+                        }
+                        roku = null
+                        pairing = candidate
+                        status = device.name
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        status = "Could not connect to ${device.name} on this network."
+                    } finally {
+                        busy = false
+                    }
+                }
+            }, enabled = !busy && !searching) { Text(device.name) }
         }
     }
     val otherDevices = receivers.filterNot { it in accountDevices }
